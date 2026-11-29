@@ -70,7 +70,7 @@ export default {
       const bambuOrigin = (env.BAMBU_API_ORIGIN || "https://bambuapi.raygen.dev").replace(/\/+$/, "");
       const targetUrl = `${bambuOrigin}${bambuPath}${url.search}`;
       const headers = new Headers();
-      for (const name of ["Content-Type", "Accept", "Authorization", "X-API-Key", "X-Bambu-Signed"]) {
+      for (const name of ["Content-Type", "Content-Length", "Accept", "Authorization", "X-API-Key", "X-Bambu-Signed"]) {
         const val = request.headers.get(name);
         if (val) headers.set(name, val);
       }

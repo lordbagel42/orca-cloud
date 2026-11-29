@@ -383,7 +383,7 @@ describe("libvgcode volumetric vertex stream", () => {
     expect(unchanged).toBe(patched);
   });
 
-  it("executes the 6-step Bambu Cloud project upload + signed task flow without S3 Content-Type", async () => {
+  it("submits patched .gcode.3mf and options to bambu-api POST /v1/printers/{sn}/cloud-print", async () => {
     const rawZip = zipSync({
       "Metadata/slice_info.config": new TextEncoder().encode(
         '<?xml version="1.0"?><config><plate><metadata key="printer_model_id" value=""/></plate></config>'
@@ -391,87 +391,31 @@ describe("libvgcode volumetric vertex stream", () => {
       "Metadata/plate_1.gcode": new TextEncoder().encode("G28\n"),
     });
     const expectedPatched = ensureBambuPrinterModelId(rawZip, "N1");
-    const expectedMd5Upper = md5Hex(expectedPatched).toUpperCase();
 
-    const calls: Array<{ url: string; method: string; headers: Record<string, string>; body: unknown }> = [];
-    let notifPoll = 0;
+    let capturedUrl = "";
+    let capturedMethod = "";
+    let capturedAuth = "";
+    let capturedForm: FormData | null = null;
 
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      const method = (init?.method || "GET").toUpperCase();
-      const headers: Record<string, string> = {};
-      if (init?.headers) {
-        for (const [k, v] of Object.entries(init.headers as Record<string, string>)) {
-          headers[k.toLowerCase()] = String(v);
-        }
-      }
-      const parsedBody =
-        typeof init?.body === "string"
-          ? JSON.parse(init.body)
-          : init?.body instanceof Uint8Array
-            ? init.body
-            : null;
-      calls.push({ url, method, headers, body: parsedBody });
-
-      const jsonResp = (payload: unknown, status = 200, extraHeaders: Record<string, string> = {}) =>
-        new Response(JSON.stringify(payload), {
-          status,
-          headers: { "Content-Type": "application/json", ...extraHeaders },
-        });
-
-      if (url.endsWith("/v1/cloud/iot-service/api/user/project") && method === "POST") {
-        return jsonResp({
-          message: "success",
-          project_id: "1146260287",
-          model_id: "USbb2a39e38e2b17",
-          profile_id: "1135130549",
-          upload_url: "https://s3.us-west-2.amazonaws.com/or-cloud-upload-prod/profile.3mf?Signature=abc",
-          upload_ticket: "uploader_ticket_1",
-        });
-      }
-      if (url === "/bambu-upload" && method === "PUT") {
-        // S3 SigV2 rejects any non-empty Content-Type header with 403 SignatureDoesNotMatch
-        expect(headers["content-type"]).toBeUndefined();
-        return new Response("", { status: 200 });
-      }
-      if (url.endsWith("/v1/cloud/iot-service/api/user/notification") && method === "PUT") {
-        return jsonResp({ message: "success" });
-      }
-      if (url.includes("/v1/cloud/iot-service/api/user/notification?") && method === "GET") {
-        notifPoll++;
-        return jsonResp({ message: notifPoll === 1 ? "running" : "success" });
-      }
-      if (url.includes("/v1/cloud/iot-service/api/user/upload?models=USbb2a39e38e2b17_1135130549_1.3mf")) {
-        return jsonResp({
-          message: "success",
-          urls: [
-            {
-              type: "models",
-              file: "USbb2a39e38e2b17_1135130549_1.3mf",
-              url: "https://s3.us-west-2.amazonaws.com/or-cloud-upload-prod/print.3mf?Signature=def",
-            },
-          ],
-        });
-      }
-      if (url.endsWith("/v1/cloud/iot-service/api/user/project/1146260287") && method === "PATCH") {
-        return jsonResp({ message: "success" });
-      }
-      if (url.endsWith("/v1/cloud/iot-service/api/user/project/1146260287") && method === "GET") {
-        return jsonResp({
-          profiles: [
-            {
-              context: {
-                compatibility: { nozzleDiameter: 0.4 },
-                plates: [{ index: 1, id: 777, name: "Plate 1", thumbnail: { url: "https://cdn.bambulab.com/thumb.png" } }],
-              },
-            },
-          ],
-        });
-      }
-      if (url.endsWith("/v1/cloud/user-service/my/task") && method === "POST") {
-        return jsonResp({ message: "success", task_id: "998877" });
-      }
-      throw new Error(`Unexpected fetch call: ${method} ${url}`);
+      capturedUrl = String(input);
+      capturedMethod = (init?.method || "GET").toUpperCase();
+      const hdrs = (init?.headers || {}) as Record<string, string>;
+      capturedAuth = hdrs["Authorization"] || hdrs["authorization"] || "";
+      capturedForm = init?.body instanceof FormData ? init.body : null;
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          serial: "0300CA631305524",
+          taskId: "998877",
+          jobId: "998877",
+          projectId: "1146260287",
+          profileId: "1135130549",
+          pluginVersion: "02.08.04.60",
+          result: "success",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
     });
 
     vi.stubGlobal("fetch", mockFetch);
@@ -494,50 +438,40 @@ describe("libvgcode volumetric vertex stream", () => {
         vibrationCali: false,
         timelapse: false,
         layerInspect: false,
-        pollIntervalMs: 0,
+      });
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(capturedMethod).toBe("POST");
+      expect(capturedUrl).toBe("/bambu-api/v1/printers/0300CA631305524/cloud-print");
+      expect(capturedAuth).toBe("Bearer bk_test_key");
+      expect(capturedForm).not.toBeNull();
+
+      const filePart = capturedForm!.get("file") as Blob | null;
+      expect(filePart).not.toBeNull();
+      const uploadedBytes = new Uint8Array(await filePart!.arrayBuffer());
+      expect(md5Hex(uploadedBytes)).toBe(md5Hex(expectedPatched));
+
+      const optsJson = JSON.parse(String(capturedForm!.get("options")));
+      expect(optsJson).toEqual({
+        fileName: "cube.gcode.3mf",
+        title: "Test Cube",
+        taskName: "Test Cube",
+        plateIndex: 1,
+        bedType: "textured_plate",
+        useAms: true,
+        amsMapping: [0, 2],
+        bedLeveling: true,
+        flowCali: true,
+        vibrationCali: false,
+        layerInspect: false,
+        timelapse: false,
       });
 
       expect(res).toMatchObject({
         taskId: "998877",
         projectId: "1146260287",
-        modelId: "USbb2a39e38e2b17",
         profileId: "1135130549",
-      });
-
-      const patchCall = calls.find((c) => c.method === "PATCH");
-      expect(patchCall?.body).toEqual({
-        profile_id: "1135130549",
-        profile_print_3mf: [
-          {
-            md5: expectedMd5Upper,
-            plate_idx: 1,
-            url: "https://s3.us-west-2.amazonaws.com/or-cloud-upload-prod/print.3mf?Signature=def",
-          },
-        ],
-      });
-
-      const taskCall = calls.find((c) => c.url.endsWith("/v1/cloud/user-service/my/task"));
-      expect(taskCall?.body).toMatchObject({
-        modelId: "USbb2a39e38e2b17",
-        profileId: 1135130549,
-        deviceId: "0300CA631305524",
-        plateId: 777,
-        plateIndex: 1,
-        plateName: "Plate 1",
-        cover: "https://cdn.bambulab.com/thumb.png",
-        mode: "cloud_file",
-        useAms: true,
-        amsMapping: [0, 2],
-        amsMapping2: [
-          { amsId: 0, slotId: 0 },
-          { amsId: 0, slotId: 2 },
-        ],
-        bedType: "textured_plate",
-        nozzleDiameter: 0.4,
-        jobType: 1,
-        repetitions: 1,
-        isPublicProfile: false,
-        checkPreset: 1,
+        result: "success",
       });
     } finally {
       vi.unstubAllGlobals();
