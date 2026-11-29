@@ -538,313 +538,89 @@ export function ensureBambuPrinterModelId(zipBytes: Uint8Array, printerModel?: s
   }
 }
 
-function extractUploadUrls(raw: unknown): { uploadUrl: string | null; downloadUrl: string | null } {
-  const walk = (obj: unknown): { uploadUrl: string | null; downloadUrl: string | null } => {
-    if (!obj || typeof obj !== "object") return { uploadUrl: null, downloadUrl: null };
-    const rec = obj as Record<string, unknown>;
-    const candidatesUpload = [rec.upload_url, rec.uploadUrl, rec.put_url, rec.oss_url, rec.url];
-    const candidatesDownload = [rec.download_url, rec.downloadUrl, rec.file_url, rec.fileUrl, rec.url];
-    let uploadUrl = candidatesUpload.find((v): v is string => typeof v === "string" && v.startsWith("https://")) || null;
-    let downloadUrl = candidatesDownload.find((v): v is string => typeof v === "string" && v.startsWith("https://")) || null;
-    if (!uploadUrl && rec.data) {
-      const nested = walk(rec.data);
-      uploadUrl = nested.uploadUrl;
-      downloadUrl = downloadUrl || nested.downloadUrl;
-    }
-    if (!uploadUrl && Array.isArray(rec.urls)) {
-      for (const entry of rec.urls) {
-        const nested = walk(entry);
-        if (nested.uploadUrl) {
-          uploadUrl = nested.uploadUrl;
-          downloadUrl = downloadUrl || nested.downloadUrl;
-          break;
-        }
-      }
-    }
-    return { uploadUrl, downloadUrl };
-  };
-  return walk(raw);
-}
-
-async function putPresigned3MF(uploadUrl: string, bytes: Uint8Array, label: string): Promise<void> {
-  const payload = new Uint8Array(bytes.byteLength);
-  payload.set(bytes);
-  // Omit Content-Type: Bambu S3 SigV2 presigned URLs sign an empty Content-Type ("").
-  const putResp = await fetch("/bambu-upload", {
-    method: "PUT",
-    headers: {
-      "X-Upload-Target": uploadUrl,
-    },
-    body: payload,
-  });
-  if (!putResp.ok) {
-    const errText = await putResp.text().catch(() => "");
-    throw new Error(`${label} upload failed (${putResp.status})${errText ? `: ${errText.slice(0, 160)}` : ""}`);
-  }
-}
-
-function extractProjectPlateMeta(raw: unknown): {
-  plateId: number | null;
-  cover: string;
-  plateName: string | null;
-  nozzleDiameter: number | null;
-} {
-  let plateId: number | null = null;
-  let cover = "";
-  let plateName: string | null = null;
-  let nozzleDiameter: number | null = null;
-  if (!raw || typeof raw !== "object") return { plateId, cover, plateName, nozzleDiameter };
-  const rec = raw as Record<string, unknown>;
-  const profiles = Array.isArray(rec.profiles) ? (rec.profiles as Array<Record<string, unknown>>) : [];
-  const profile = profiles[0];
-  if (profile && typeof profile === "object") {
-    const ctx =
-      profile.context && typeof profile.context === "object"
-        ? (profile.context as Record<string, unknown>)
-        : null;
-    const plates = Array.isArray(ctx?.plates) ? (ctx?.plates as Array<Record<string, unknown>>) : [];
-    const plate = plates.find((p) => Number(p.index) === 1) || plates[0];
-    if (plate) {
-      const pid = asNum(plate.id ?? plate.plate_id ?? plate.plateId);
-      if (pid !== null && pid > 0) plateId = Math.trunc(pid);
-      if (typeof plate.name === "string" && plate.name.trim()) plateName = plate.name.trim();
-      const thumb = plate.thumbnail;
-      if (typeof thumb === "string" && thumb.startsWith("https://")) {
-        cover = thumb;
-      } else if (thumb && typeof thumb === "object") {
-        const u = (thumb as Record<string, unknown>).url;
-        if (typeof u === "string" && u.startsWith("https://")) cover = u;
-      }
-    }
-    const compat =
-      ctx?.compatibility && typeof ctx.compatibility === "object"
-        ? (ctx.compatibility as Record<string, unknown>)
-        : null;
-    const nd = asNum(compat?.nozzleDiameter ?? compat?.nozzle_diameter);
-    if (nd !== null && nd > 0) nozzleDiameter = nd;
-  }
-  return { plateId, cover, plateName, nozzleDiameter };
-}
-
 /**
- * Uploads a sliced .gcode.3mf to Bambu Cloud using the Bambu Cloud project/upload pipeline
- * (`iot-service/api/user/project` -> S3 PUT -> `notification` -> `iot-service/api/user/upload`
- * -> S3 PUT -> `PATCH project`) and submits a signed cloud print task via `POST user-service/my/task`.
+ * Sends a sliced .gcode.3mf to a Bambu printer via bambu-api's
+ * `POST /v1/printers/{sn}/cloud-print` endpoint, which runs Bambu Studio's
+ * official `libbambu_networking.so` helper to upload the archive and submit a
+ * Studio-signed `/v1/user-service/my/task` request.
  */
 export async function sendSlicedPlateToBambuPrinter(params: SendBambuPrintParams): Promise<SendBambuPrintResult> {
   const safeName = params.fileName.endsWith(".3mf") ? params.fileName : `${params.fileName}.gcode.3mf`;
   const title = (params.subtaskName || safeName.replace(/\.gcode\.3mf$/i, "")).trim() || "Orca Cloud Print";
-  const pollDelay = params.pollIntervalMs ?? 500;
 
-  // Step 0: Ensure Metadata/slice_info.config has printer_model_id populated for Bambu Cloud compatibility
+  // Ensure Metadata/slice_info.config has printer_model_id populated for Bambu Cloud compatibility.
   const preparedBytes = ensureBambuPrinterModelId(params.job3mfBytes, params.printerModel);
-  const archiveMd5Upper = md5Hex(preparedBytes).toUpperCase();
-
-  // Step 1: Create Bambu Cloud project & profile slot
-  params.onProgress?.("Creating Bambu Cloud project…");
-  let projectRes: Record<string, unknown>;
-  try {
-    projectRes = await bambuFetchJson<Record<string, unknown>>(
-      params.apiBase,
-      "/v1/cloud/iot-service/api/user/project",
-      {
-        method: "POST",
-        credential: params.credential,
-        body: { name: title },
-      }
-    );
-  } catch (err) {
-    throw new Error(`Create cloud project failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  const projectId = projectRes.project_id != null ? String(projectRes.project_id) : "";
-  const modelId = typeof projectRes.model_id === "string" ? projectRes.model_id : "";
-  const profileId = projectRes.profile_id != null ? String(projectRes.profile_id) : "";
-  const profileUploadUrl = typeof projectRes.upload_url === "string" ? projectRes.upload_url : "";
-  const uploadTicket = typeof projectRes.upload_ticket === "string" ? projectRes.upload_ticket : "";
-
-  if (!projectId || !modelId || !profileId || !profileUploadUrl || !uploadTicket) {
-    throw new Error("Bambu Cloud project creation returned incomplete upload metadata");
-  }
-
-  // Step 2: Upload profile .3mf to presigned S3 URL (empty Content-Type for SigV2)
   const sizeKb = (preparedBytes.byteLength / 1024).toFixed(0);
-  params.onProgress?.(`Uploading ${safeName} (${sizeKb} KB) to Bambu Cloud (1/2)…`);
-  await putPresigned3MF(profileUploadUrl, preparedBytes, "Profile 3MF");
 
-  // Step 3: Notify Bambu Cloud and wait for archive parsing
-  params.onProgress?.("Processing 3MF metadata in Bambu Cloud…");
-  try {
-    await bambuFetchJson<unknown>(params.apiBase, "/v1/cloud/iot-service/api/user/notification", {
-      method: "PUT",
-      credential: params.credential,
-      body: {
-        upload: {
-          origin_file_name: safeName,
-          ticket: uploadTicket,
-        },
-      },
-    });
-  } catch (err) {
-    throw new Error(`Notify cloud upload failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  const pollQs = new URLSearchParams({ action: "upload", ticket: uploadTicket }).toString();
-  let processed = false;
-  for (let attempt = 0; attempt < 40; attempt++) {
-    const statusRes = await bambuFetchJson<Record<string, unknown>>(
-      params.apiBase,
-      `/v1/cloud/iot-service/api/user/notification?${pollQs}`,
-      { credential: params.credential }
-    );
-    const msg = String(statusRes.message || "").toLowerCase();
-    if (msg === "success") {
-      processed = true;
-      break;
-    }
-    if (msg !== "running" && msg !== "pending" && msg !== "") {
-      throw new Error(`Bambu Cloud upload processing failed (${statusRes.message || "unknown status"})`);
-    }
-    if (pollDelay > 0) {
-      await new Promise((r) => setTimeout(r, pollDelay));
-    }
-  }
-  if (!processed) {
-    throw new Error("Timed out waiting for Bambu Cloud to process uploaded 3MF");
-  }
-
-  // Step 4: Request print-ready .3mf upload slot and upload the archive
-  params.onProgress?.(`Uploading print plate (${sizeKb} KB) to Bambu Cloud (2/2)…`);
-  const slotModelName = `${modelId}_${profileId}_1.3mf`;
-  let uploadSlotRes: unknown;
-  try {
-    uploadSlotRes = await bambuFetchJson<unknown>(
-      params.apiBase,
-      `/v1/cloud/iot-service/api/user/upload?${new URLSearchParams({ models: slotModelName }).toString()}`,
-      { credential: params.credential }
-    );
-  } catch (err) {
-    throw new Error(`Request print upload slot failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  const print3mfUrl = extractUploadUrls(uploadSlotRes).uploadUrl;
-  if (!print3mfUrl) {
-    throw new Error("Bambu Cloud did not return a presigned print-plate upload URL");
-  }
-  await putPresigned3MF(print3mfUrl, preparedBytes, "Print plate 3MF");
-
-  // Step 5: Register the uploaded print-ready .3mf on the project
-  params.onProgress?.("Registering print plate on Bambu Cloud…");
-  try {
-    await bambuFetchJson<unknown>(
-      params.apiBase,
-      `/v1/cloud/iot-service/api/user/project/${encodeURIComponent(projectId)}`,
-      {
-        method: "PATCH",
-        credential: params.credential,
-        body: {
-          profile_id: profileId,
-          profile_print_3mf: [
-            {
-              md5: archiveMd5Upper,
-              plate_idx: 1,
-              url: print3mfUrl,
-            },
-          ],
-        },
-      }
-    );
-  } catch (err) {
-    throw new Error(`Register cloud print file failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  // Best-effort read back of parsed plate metadata (plateId, cover, plateName, nozzleDiameter)
-  let parsedMeta = { plateId: null as number | null, cover: "", plateName: null as string | null, nozzleDiameter: null as number | null };
-  try {
-    const projDetails = await bambuFetchJson<unknown>(
-      params.apiBase,
-      `/v1/cloud/iot-service/api/user/project/${encodeURIComponent(projectId)}`,
-      { credential: params.credential }
-    );
-    parsedMeta = extractProjectPlateMeta(projDetails);
-  } catch {
-    // non-fatal: proceed with defaults
-  }
-
-  // Step 6: Submit signed cloud print task via POST /v1/cloud/user-service/my/task
-  params.onProgress?.("Starting cloud print task on printer…");
   const normalizedMapping = params.useAms
     ? params.amsMapping.length > 0
       ? params.amsMapping
       : [0]
     : [254];
-  const amsMapping2 = normalizedMapping.map((slot) =>
-    slot === 254 ? { amsId: 255, slotId: 0 } : { amsId: Math.floor(slot / 4), slotId: slot % 4 }
-  );
-  const nozzleDiameterNum = asNum(params.nozzleDiameter) ?? parsedMeta.nozzleDiameter;
-  const profileIdNum = Number(profileId);
 
-  const taskBody: Record<string, unknown> = {
-    modelId,
-    profileId: Number.isFinite(profileIdNum) ? profileIdNum : profileId,
-    deviceId: params.serial,
+  const options = {
+    fileName: safeName,
     title,
-    cover: parsedMeta.cover,
+    taskName: title,
     plateIndex: 1,
-    plateName: parsedMeta.plateName || params.plateName || "plate_1",
-    mode: "cloud_file",
+    bedType: mapBedTypeToBambuParam(params.bedType),
     useAms: params.useAms,
     amsMapping: normalizedMapping,
-    amsMapping2,
-    amsDetailMapping: [],
-    filamentSettingIds: [],
-    nozzleInfos: [],
-    skipObjects: [],
-    bedType: mapBedTypeToBambuParam(params.bedType),
     bedLeveling: params.bedLeveling,
-    autoBedLeveling: params.bedLeveling ? 1 : 0,
     flowCali: params.flowCali,
-    extrudeCaliFlag: params.flowCali ? 1 : 0,
-    nozzleOffsetCali: 0,
     vibrationCali: params.vibrationCali,
+    layerInspect: params.layerInspect,
     timelapse: params.timelapse,
-    cfg: "0",
-    isPublicProfile: false,
-    repetitions: 1,
-    jobType: 1,
-    checkPreset: 1,
-    enableFilamentDynamicMap: 0,
-    hasFilamentSwitcher: 0,
   };
-  if (parsedMeta.plateId !== null) {
-    taskBody.plateId = parsedMeta.plateId;
-  }
-  if (nozzleDiameterNum !== null && nozzleDiameterNum > 0) {
-    taskBody.nozzleDiameter = nozzleDiameterNum;
+
+  const form = new FormData();
+  const payload = new Uint8Array(preparedBytes.byteLength);
+  payload.set(preparedBytes);
+  form.append("file", new Blob([payload], { type: "application/octet-stream" }), safeName);
+  form.append("options", JSON.stringify(options));
+
+  const url = `${normalizeBase(params.apiBase)}/v1/printers/${encodeURIComponent(params.serial)}/cloud-print`;
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (params.credential?.trim()) {
+    headers["Authorization"] = `Bearer ${params.credential.trim()}`;
   }
 
+  params.onProgress?.(`Sending ${safeName} (${sizeKb} KB) via Bambu Studio cloud print…`);
+  const resp = await fetch(url, {
+    method: "POST",
+    headers,
+    body: form,
+  });
+
+  const traceId = resp.headers.get("X-Trace-ID") || resp.headers.get("x-trace-id");
+  const text = await resp.text();
+  let data: Record<string, unknown> | null = null;
   try {
-    const taskRes = await bambuFetchJson<Record<string, unknown>>(
-      params.apiBase,
-      "/v1/cloud/user-service/my/task",
-      {
-        method: "POST",
-        credential: params.credential,
-        body: taskBody,
-      }
-    );
-    const taskIdRaw = taskRes.task_id ?? taskRes.taskId ?? taskRes.id;
-    return {
-      taskId: taskIdRaw != null ? String(taskIdRaw) : undefined,
-      projectId,
-      modelId,
-      profileId,
-      result: typeof taskRes.message === "string" ? taskRes.message : "success",
-    };
-  } catch (err) {
-    throw new Error(
-      `Start cloud print task failed (uploaded to project #${projectId}): ${
-        err instanceof Error ? err.message : String(err)
-      }`
-    );
+    data = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+  } catch {
+    data = { error: text || `HTTP ${resp.status}` };
   }
+
+  if (!resp.ok) {
+    const baseMsg =
+      (typeof data?.error === "string" && data.error) ||
+      (typeof data?.message === "string" && data.message) ||
+      `Cloud print failed (${resp.status})`;
+    const parts = [baseMsg];
+    if (traceId) parts.push(`trace ${traceId.slice(0, 12)}`);
+    throw new Error(parts.join(" · "));
+  }
+
+  const taskIdRaw = data?.taskId ?? data?.task_id ?? data?.jobId ?? data?.job_id;
+  const projectIdRaw = data?.projectId ?? data?.project_id;
+  const profileIdRaw = data?.profileId ?? data?.profile_id;
+  const modelIdRaw = data?.modelId ?? data?.model_id;
+  return {
+    taskId: taskIdRaw != null && String(taskIdRaw) !== "" ? String(taskIdRaw) : undefined,
+    projectId: projectIdRaw != null && String(projectIdRaw) !== "" ? String(projectIdRaw) : undefined,
+    profileId: profileIdRaw != null && String(profileIdRaw) !== "" ? String(profileIdRaw) : undefined,
+    modelId: modelIdRaw != null && String(modelIdRaw) !== "" ? String(modelIdRaw) : undefined,
+    result: typeof data?.result === "string" ? data.result : "success",
+  };
 }
+
