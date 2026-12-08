@@ -2,9 +2,9 @@
 
 Full-parity browser workspace (**Prepare**, **Preview**, **Device**, and **Calibration**, no accounts) backed by the unmodified official **OrcaSlicer v2.5.0** engine behind a bounded Python HTTP API.
 
-- Web UI (`web/`): React 19, TypeScript, Vite, Three.js, self-hosted Geist & Geist Mono, Cloudflare Worker reverse proxy (`web/worker/index.ts`), IndexedDB local autosave.
+- Web UI (`web/`): React 19, TypeScript, Vite, Three.js, self-hosted Geist & Geist Mono, IndexedDB local autosave.
 - Native Engine API (`backend/`): Python 3 standard-library-only service (`backend/server.py`, `backend/configuration.py`, `backend/catalog.json.gz`) bundling all **72 vendors & 14,275 official OrcaSlicer 2.5.0 profiles**, STL & 3MF multi-object/multi-filament slicing, native mesh repair/auto-orient/inspect, and optional no-account mode (`AUTH_MODE=none`).
-- Live API: https://orca.bagelindustries.com (`/healthz`, `/openapi.json`, `/v1/presets`, `/v2/profiles`, `/v2/settings`).
+- Live: https://orca.bagelindustries.com serves the web UI and the API (`/healthz`, `/openapi.json`, `/v1/presets`, `/v2/profiles`, `/v2/settings`), all on Vercel.
 
 ## Run locally (Web UI + Native Backend)
 
@@ -30,6 +30,20 @@ STATIC_DIR=web/dist DATA_DIR=/tmp/orca-data AUTH_MODE=none HTTP_BIND=0.0.0.0:808
 
 The engine is the unmodified official [OrcaSlicer v2.5.0 release](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.0). Its [source](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.5.0) and [AGPL-3.0 license](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.0/LICENSE.txt) remain upstream; this wrapper does not claim ownership of OrcaSlicer or its printer profiles.
 
+## Deployment (Vercel)
+
+Everything runs in the Vercel project `orca-cloud` (team `raygen`), which serves https://orca.bagelindustries.com and https://orca-cloud.vercel.app. The root `vercel.json` defines two services and the public routes:
+
+- `web`: the Vite build of `web/`, served from Vercel's CDN with a single-page-app fallback.
+- `backend`: the `backend/` Dockerfile on Vercel's Container Runtime. It serves `/healthz`, `/openapi.json`, `/v1/*` and `/v2/*` with bearer keys, and `/api/*` without a key for the browser workspace (`OPEN_WEB_API=1`).
+- `/bambu-api/v1/*` is rewritten to bambu-api at https://bambuapi.raygen.dev for the paths the web UI uses.
+
+Deploy from the repository root with `vercel deploy --prod`. The project's environment variables are `PORT=8080`, `HTTP_BIND=0.0.0.0:8080`, `DATA_DIR=/tmp/data`, `OPEN_WEB_API=1`, `ORCA_API_KEY`, `ORCA_API_KEY_SHA256`, and `BLOB_READ_WRITE_TOKEN`, which the connected Blob store `orca-cloud-jobs` provides. `ORCA_API_KEY_SHA256` lists SHA-256 digests of further accepted keys; it holds the digest of the Infisical key that the Executor app and existing clients use, so that key never had to be copied into Vercel.
+
+Vercel may serve each request from a different instance and stops idle instances after five minutes, so with `BLOB_READ_WRITE_TOKEN` set the backend keeps jobs, configurations, staged meshes and outputs in the private Blob store (`backend/blobstore.py`) instead of only on local disk. Each instance slices on its own background worker. Without the token, as in local runs, everything stays on disk.
+
+Vercel rejects request bodies over 4.5 MB before they reach the backend. Clients upload larger models straight to the Blob store instead: `POST /v2/uploads` returns a single-file `upload_url` and `headers` valid for 15 minutes, the client PUTs the file there, and then sends the usual request with `?upload=<id>` and no body, keeping its `Content-Type`. Every endpoint that takes a model accepts `upload`. The web UI, the Node client and the Executor app do this for files over 4 MiB and fall back to a request body when the backend has no Blob store. The Hobby plan gives each instance 2 GB of memory and one vCPU.
+
 ## Device tab
 
 The Device tab monitors and controls printers: camera, job progress and pause/resume/stop, temperatures, fans, lights, speed, jogging and homing, extrusion, a G-code console, the printer's file list, and sending the sliced plate.
@@ -37,7 +51,7 @@ The Device tab monitors and controls printers: camera, job progress and pause/re
 - **Bambu Lab** printers come from the Bambu Cloud account connected through bambu-api (`/bambu-api`), which adds AMS load/unload, speed modes, print options, calibration and HMS errors. Camera streams use bambu-api's MJPEG relay, so A1 and P1 cameras work; X1 and H2 cameras send H.264, which the tab cannot show yet.
 - **LAN printers** are Klipper (Moonraker), OctoPrint (Marlin and others), PrusaLink, and Duet/RepRapFirmware hosts, saved in the browser. The Web UI view embeds the host's own interface (Mainsail, Fluidd, OctoPrint) like the desktop app does.
 
-Browsers cannot call plain-HTTP LAN printers from an HTTPS page, so LAN printers need Orca Cloud running on the printers' network: `pnpm web:dev` and `vite preview` relay requests through `/printer-proxy/<host>/<path>`. The deployed Worker has no LAN relay; there, the browser calls the printer directly, which only works for HTTPS hosts that allow the site's origin.
+Browsers cannot call plain-HTTP LAN printers from an HTTPS page, so LAN printers need Orca Cloud running on the printers' network: `pnpm web:dev` and `vite preview` relay requests through `/printer-proxy/<host>/<path>`. The deployed site has no LAN relay; there, the browser calls the printer directly, which only works for HTTPS hosts that allow the site's origin.
 
 ## Slice a model
 
@@ -109,9 +123,7 @@ curl --fail-with-body \
 
 A successful upload returns HTTP 202 with `id`, `status`, `status_url`, and `output_url`. Poll `GET /v1/jobs/{id}` until the status is `succeeded` or `failed`. Then download `GET /v1/jobs/{id}/gcode` with the same bearer header. Download before success returns HTTP 409. Keep the returned job ID if a later request fails; repeat reads, not the original upload.
 
-Limits: 20 MiB per upload, 64 MiB per output, one running job, four waiting jobs, five minutes per slicing process, and 24-hour result retention. At most sixteen jobs are retained; queue or retained-job saturation returns HTTP 429 rather than unbounded background work. Download results before expiry, then use authenticated `DELETE /v1/jobs/{id}` to remove terminal jobs and free capacity. These are single-host jobs, not a highly available distributed queue.
-
-The homelab is nearly fully reserved in Nomad. This service uses low-priority CPU shares without reducing existing reservations; complex models may reach the runtime limit under contention. The existing Cloudflare edge rejects Python urllib's default user agent; use a descriptive application user agent such as `OrcaJobClient/1.0`. The included Node client and Executor tools work through that edge unchanged.
+Limits: 20 MiB per STL upload (larger than 4 MiB through `/v2/uploads`), 64 MiB per output, one running job, four waiting jobs, five minutes per slicing process, and 24-hour result retention. At most sixteen jobs are retained; queue or retained-job saturation returns HTTP 429 rather than unbounded background work. Download results before expiry, then use authenticated `DELETE /v1/jobs/{id}` to remove terminal jobs and free capacity. The queue and running limit apply per Vercel instance; job records and outputs are shared through the Blob store.
 
 ## Executor and other agents
 
@@ -133,7 +145,7 @@ return await tools["orca-slicer"].createJob({
 
 This example slices Orca's pinned upstream 20 mm test cube. Replace its URL with your model. Supply exactly one of a public HTTPS `sourceUrl` (20 MiB maximum; redirects are rejected) or standard `stlBase64` (4 MiB decoded maximum). Poll `getJob({jobId})` in subsequent calls. `getGcode({jobId})` returns text for results up to 1 MiB; larger outputs use the native HTTP download with the dedicated service key. The complete native OpenAPI document is also available for other HTTP clients.
 
-Native Orca cannot run inside an Executor app: Executor app code runs in workerd and cannot spawn native processes. The native engine stays on the homelab; Executor is its authenticated client. No browser UI or full Orca GUI feature parity is included in this API-first release.
+Native Orca cannot run inside an Executor app: Executor app code runs in workerd and cannot spawn native processes. The native engine runs on Vercel; Executor is its authenticated client. No browser UI or full Orca GUI feature parity is included in this API-first release.
 
 ## Verified live
 

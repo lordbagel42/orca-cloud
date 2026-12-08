@@ -24,6 +24,7 @@
       "post": { "operationId": "createSliceJob", "summary": "Queue legacy fixed-preset STL slice", "responses": { "202": { "description": "Queued" } } }
     },
     "/v2/jobs": { "post": { "operationId": "createConfiguredJob", "summary": "Queue STL or 3MF slice against a configuration handle", "responses": { "202": { "description": "Queued" } } } },
+    "/v2/uploads": { "post": { "operationId": "createUploadSlot", "summary": "Get a one-file Blob upload URL for models over 4.5 MB", "description": "Hosts such as Vercel reject request bodies over 4.5 MB. PUT the file to upload_url with the returned headers, plus x-content-type, within 15 minutes. Then send the model request (POST /v1/jobs, /v2/jobs, /v2/meshes or /v2/mesh/*) with ?upload=<id>, its usual Content-Type, and no body. Returns 404 when the backend has no shared Blob store; send the body instead.", "responses": { "201": { "description": "id, upload_url, method, headers, max_bytes, expires_at" }, "404": { "description": "No shared storage" } } } },
     "/v1/jobs/{id}": {
       "get": { "operationId": "getSliceJob", "summary": "Read job status, summary, plates and native feedback", "responses": { "200": { "description": "OK" } } },
       "delete": { "operationId": "deleteSliceJob", "summary": "Delete terminal job", "responses": { "204": { "description": "Deleted" } } }

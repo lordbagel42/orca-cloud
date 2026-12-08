@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 
 export const DEFAULT_URL = "https://orca.bagelindustries.com";
 export const DEFAULT_PRESET = "bambu-a1-mini-0.4-pla";
+const DIRECT_UPLOAD_BYTES = 4 * 1024 * 1024;
 
 async function readBoundedFile(path, limit, label, signal) {
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -142,17 +143,45 @@ export async function slice({
     resolvedConfigurationId = created.id;
   }
 
+  // Hosts such as Vercel reject request bodies over 4.5 MB, so larger models go straight to
+  // the backend's Blob store and the job names the upload. Backends without shared storage
+  // (local runs) answer 404, and the model goes in the request body as before.
+  let uploadQuery = "";
+  if (model.length > DIRECT_UPLOAD_BYTES) {
+    const slotResponse = await fetch(new URL("/v2/uploads", base), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: "manual",
+      signal,
+    });
+    const slot = slotResponse.status === 201 ? await slotResponse.json() : null;
+    if (!slot) await slotResponse.body?.cancel().catch(() => {});
+    if (slot) {
+      const uploaded = await fetch(slot.upload_url, {
+        method: slot.method,
+        headers: { ...slot.headers, "x-content-type": "model/stl" },
+        body: model,
+        signal,
+      });
+      await uploaded.body?.cancel().catch(() => {});
+      if (!uploaded.ok)
+        throw new Error(`Model upload returned HTTP ${uploaded.status}.`);
+      uploadQuery = `&upload=${slot.id}`;
+    }
+  }
+
   // Do not retry creation: an interrupted response may still have queued a job.
   let job;
   try {
     const response = await request(
-      resolvedConfigurationId
+      (resolvedConfigurationId
         ? `/v2/jobs?configuration=${resolvedConfigurationId}`
-        : `/v1/jobs?preset=${encodeURIComponent(preset ?? DEFAULT_PRESET)}`,
+        : `/v1/jobs?preset=${encodeURIComponent(preset ?? DEFAULT_PRESET)}`) +
+        uploadQuery,
       {
         method: "POST",
         headers: { "Content-Type": "model/stl" },
-        body: model,
+        body: uploadQuery ? undefined : model,
       },
       202,
     );

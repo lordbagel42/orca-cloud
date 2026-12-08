@@ -20,4 +20,4 @@
 
 ## Technical Stack
 - **Backend:** Python 3 standard-library-only HTTP service wrapping native OrcaSlicer 2.5.0 (`backend/server.py`, `backend/configuration.py`, `backend/catalog.json.gz`), supporting v1 legacy presets, v2 configurable profiles/handles, 3MF multi-object/multi-filament slicing, native mesh repair/inspect/auto-orient, and optional zero-account local mode.
-- **Frontend:** React 19, TypeScript, Vite, Three.js, Radix UI, Lucide icons, self-hosted Geist & Geist Mono (`web/`), plus Cloudflare Worker reverse proxy (`web/worker/index.ts`).
+- **Frontend:** React 19, TypeScript, Vite, Three.js, Radix UI, Lucide icons, self-hosted Geist & Geist Mono (`web/`), deployed with the backend as two services of one Vercel project (`vercel.json`).

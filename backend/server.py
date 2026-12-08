@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import json
@@ -21,10 +22,12 @@ import threading
 import time
 import uuid
 import zipfile
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import blobstore
 from configuration import (
     MAX_CONFIG_REQUEST_BYTES,
     MAX_EXPANDED_CONFIG_BYTES,
@@ -39,6 +42,9 @@ SOCKET = os.environ.get("HTTP_SOCKET", "/alloc/orca.sock")
 HTTP_BIND = os.environ.get("HTTP_BIND", "").strip()
 STATIC_DIR = Path(os.environ["STATIC_DIR"]).resolve() if os.environ.get("STATIC_DIR") else None
 CORS_ORIGIN = os.environ.get("CORS_ORIGIN", "*")
+# The browser workspace has no accounts or keys. With OPEN_WEB_API=1 it calls this same API under
+# /api without a bearer key.
+OPEN_WEB_API = os.environ.get("OPEN_WEB_API") == "1"
 
 
 def _load_token() -> str | None:
@@ -68,7 +74,10 @@ def _load_token() -> str | None:
 
 
 TOKEN = _load_token()
-AUTH_REQUIRED = TOKEN is not None
+# More accepted keys, given only as SHA-256 hex digests so the keys themselves never need to be
+# copied into this host's configuration, such as the key clients used before moving here.
+KEY_DIGESTS = [d.strip().lower() for d in os.environ.get("ORCA_API_KEY_SHA256", "").split(",") if d.strip()]
+AUTH_REQUIRED = TOKEN is not None or bool(KEY_DIGESTS)
 
 MAX_INPUT = 50 * 1024 * 1024  # 50 MiB (supports rich 3MF & high-poly STL)
 MAX_STL_V1 = 20 * 1024 * 1024
@@ -77,6 +86,7 @@ MAX_PENDING = 5  # one running and four queued/uploading
 MAX_RETAINED = 16
 MAX_CONFIG_HANDLES = 64
 TTL = 86400
+UPLOAD_SLOT_SECONDS = 900
 TIMEOUT = 300
 LOG_TAIL_BYTES = 65536
 
@@ -130,7 +140,17 @@ CONFIGS: dict[str, dict] = {
 }
 
 
-def save_job(job: dict):
+# On Vercel, instances come and go and any of them may receive the next request, so a
+# connected Blob store is the source of truth for jobs, configurations, staged meshes and
+# outputs. JOBS, CONFIGS and DATA then only hold this instance's working copies.
+SHARED = blobstore.ENABLED
+SWEEP_INTERVAL = 300
+_last_sweep = 0.0
+
+
+def save_job(job: dict, publish: bool = True):
+    if SHARED and publish:
+        blobstore.put(f"jobs/{job['id']}/job.json", json.dumps(job).encode(), "application/json")
     try:
         DB.execute("INSERT OR REPLACE INTO jobs VALUES (?, ?)", (job["id"], json.dumps(job)))
         DB.commit()
@@ -141,6 +161,8 @@ def save_job(job: dict):
 
 
 def save_config(cfg: dict):
+    if SHARED:
+        blobstore.put(f"configs/{cfg['id']}.json", json.dumps(cfg).encode(), "application/json")
     try:
         DB.execute("INSERT OR REPLACE INTO configurations VALUES (?, ?)", (cfg["id"], json.dumps(cfg)))
         DB.commit()
@@ -154,19 +176,88 @@ def delete_config(key: str):
     DB.execute("DELETE FROM configurations WHERE id=?", (key,))
     DB.commit()
     CONFIGS.pop(key, None)
+    if SHARED:
+        blobstore.delete([f"configs/{key}.json"])
+
+
+def find_config(key: str) -> dict | None:
+    if not SHARED:
+        with LOCK:
+            cfg = CONFIGS.get(key)
+            return json.loads(json.dumps(cfg)) if cfg else None
+    raw = blobstore.get(f"configs/{key}.json")
+    cfg = json.loads(raw) if raw else None
+    return cfg if cfg and time.time() < cfg.get("expires_at", 0) else None
+
+
+def config_handles() -> dict[str, float]:
+    """Live configuration IDs and their creation times."""
+    if not SHARED:
+        with LOCK:
+            return {key: cfg.get("created_at", 0) for key, cfg in CONFIGS.items()}
+    return {b["pathname"][len("configs/"):-len(".json")]: _uploaded_at(b) for b in blobstore.list_blobs("configs/")}
+
+
+def find_job(key: str) -> dict | None:
+    if not SHARED:
+        with LOCK:
+            job = JOBS.get(key)
+            return json.loads(json.dumps(job)) if job else None
+    raw = blobstore.get(f"jobs/{key}/job.json")
+    job = json.loads(raw) if raw else None
+    if not job or time.time() >= job["expires_at"]:
+        return None
+    if (
+        job["status"] in ("uploading", "queued", "running")
+        and key not in JOBS
+        and time.time() - job["created_at"] > MAX_PENDING * (TIMEOUT + 30)
+    ):
+        job.update(status="failed", error="The instance running this job stopped before it completed")
+    return job
+
+
+def all_jobs() -> list[dict]:
+    if not SHARED:
+        with LOCK:
+            return json.loads(json.dumps(list(JOBS.values())))
+    keys = [b["pathname"].split("/")[1] for b in blobstore.list_blobs("jobs/") if b["pathname"].endswith("/job.json")]
+    return [job for job in map(find_job, keys) if job]
+
+
+def output_names(job: dict) -> set[str]:
+    if job["status"] != "succeeded":
+        return set()
+    names = {"output.gcode", "output.3mf"}
+    names.update(plate["gcode_file"] for plate in job.get("plates", []) if plate.get("gcode_file"))
+    return names
+
+
+def upload_outputs(job: dict):
+    for name in output_names(job):
+        path = DATA / job["id"] / name
+        if path.is_file():
+            content_type = "model/3mf" if name.endswith(".3mf") else "text/x.gcode"
+            blobstore.put_file(f"jobs/{job['id']}/{name}", path, content_type)
+
+
+def open_output(key: str, name: str):
+    """Return (readable stream, byte length) for a job output, or None when it is missing."""
+    path = DATA / key / name
+    if path.is_file():
+        stream = path.open("rb")
+        return stream, os.fstat(stream.fileno()).st_size
+    if SHARED:
+        response = blobstore.open_blob(f"jobs/{key}/{name}")
+        if response is not None:
+            return response, int(response.headers["Content-Length"])
+    return None
 
 
 def clean_workspace(job: dict):
     directory = DATA / job["id"]
     if not directory.exists():
         return
-    keep_names = set()
-    if job["status"] == "succeeded":
-        keep_names.add("output.gcode")
-        keep_names.add("output.3mf")
-        for plate in job.get("plates", []):
-            if plate.get("gcode_file"):
-                keep_names.add(plate["gcode_file"])
+    keep_names = output_names(job)
     for path in directory.iterdir():
         if path.name in keep_names:
             continue
@@ -177,14 +268,17 @@ def clean_workspace(job: dict):
 
 
 def delete_job(key: str):
-    job = JOBS[key]
-    job["status"] = "deleting"
-    save_job(job)
-    if (DATA / key).exists():
-        shutil.rmtree(DATA / key, ignore_errors=True)
-    DB.execute("DELETE FROM jobs WHERE id=?", (key,))
-    DB.commit()
-    del JOBS[key]
+    job = JOBS.get(key)
+    if job:
+        job["status"] = "deleting"
+        save_job(job, publish=False)
+        if (DATA / key).exists():
+            shutil.rmtree(DATA / key, ignore_errors=True)
+        DB.execute("DELETE FROM jobs WHERE id=?", (key,))
+        DB.commit()
+        del JOBS[key]
+    if SHARED:
+        blobstore.delete([b["pathname"] for b in blobstore.list_blobs(f"jobs/{key}/")])
 
 
 def expire():
@@ -195,6 +289,30 @@ def expire():
     for key, cfg in list(CONFIGS.items()):
         if now >= cfg.get("expires_at", 0):
             delete_config(key)
+
+
+def _uploaded_at(blob: dict) -> float:
+    return datetime.fromisoformat(blob["uploadedAt"].replace("Z", "+00:00")).timestamp()
+
+
+def sweep_shared():
+    """Delete shared blobs older than the retention period, whichever instance wrote them."""
+    global _last_sweep
+    if not SHARED or time.time() - _last_sweep < SWEEP_INTERVAL:
+        return
+    _last_sweep = time.time()
+    cutoff = time.time() - TTL
+    try:
+        stale = [
+            b["pathname"]
+            for prefix in ("jobs/", "configs/", "meshes/", "uploads/")
+            for b in blobstore.list_blobs(prefix)
+            if _uploaded_at(b) < cutoff
+        ]
+        if stale:
+            blobstore.delete(stale)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Shared storage sweep failed: {exc}", flush=True)
 
 
 with LOCK:
@@ -820,12 +938,20 @@ def run_mesh_utility(action: str, stl_bytes: bytes) -> tuple[bytes | dict, str]:
 
 def worker_loop():
     while True:
+        sweep_shared()
         with LOCK:
-            expire()
+            try:
+                expire()
+            except blobstore.ERRORS as exc:
+                print(f"Shared storage expiry failed: {exc}", flush=True)
             job = next((j for j in JOBS.values() if j["status"] == "queued"), None)
             if job:
                 job.update(status="running", started_at=time.time())
-                save_job(job)
+                try:
+                    save_job(job)
+                except blobstore.ERRORS as exc:
+                    print(f"job {job['id']} running state not shared: {exc}", flush=True)
+                    save_job(job, publish=False)
         if not job:
             time.sleep(0.25)
             continue
@@ -847,10 +973,20 @@ def worker_loop():
                 status="failed",
                 error=str(exc) if isinstance(exc, RuntimeError) else f"Slicing failed: {exc}",
             )
+        if SHARED and terminal["status"] == "succeeded":
+            try:
+                upload_outputs(terminal)
+            except Exception as exc:  # noqa: BLE001
+                print(f"job {job['id']} output upload failed: {exc}", flush=True)
+                terminal.update(status="failed", error=f"Could not store sliced output: {exc}")
         with LOCK:
             terminal["finished_at"] = time.time()
             clean_workspace(terminal)
-            save_job(terminal)
+            try:
+                save_job(terminal)
+            except blobstore.ERRORS as exc:
+                print(f"job {job['id']} final state not shared: {exc}", flush=True)
+                save_job(terminal, publish=False)
 
 
 def worker():
@@ -864,8 +1000,26 @@ def worker():
 WORKER = threading.Thread(target=worker, daemon=True)
 
 
+def _shared_storage_errors(method):
+    """Answer 503 instead of dropping the connection when shared storage is unreachable."""
+
+    @functools.wraps(method)
+    def wrapper(self):
+        try:
+            return method(self)
+        except blobstore.ERRORS as exc:
+            if not SHARED or isinstance(exc, BrokenPipeError):  # BrokenPipeError: the client went away
+                raise
+            print(f"Shared storage error on {self.command} {self.path}: {exc}", flush=True)
+            self.reply(503, {"error": "Shared job storage is unavailable; retry shortly"})
+
+    return wrapper
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "OrcaJobAPI/2"
+    upload_id: str | None = None
+    web_request = False
 
     def setup(self):
         super().setup()
@@ -887,6 +1041,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith("/") or self.path.startswith("//"):
             self.reply(400, {"error": "Use an origin-relative request path"})
             return False
+        if OPEN_WEB_API and self.path.startswith("/api/"):
+            self.path = self.path[len("/api"):]
+            self.web_request = True
         return True
 
     def do_OPTIONS(self):
@@ -921,17 +1078,21 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def authenticated(self) -> bool:
-        if not AUTH_REQUIRED:
+        if not AUTH_REQUIRED or self.web_request:
             return True
-        if not hmac.compare_digest(
-            self.headers.get("Authorization", "").encode("utf-8"),
-            ("Bearer " + (TOKEN or "")).encode("utf-8"),
-        ):
+        supplied = self.headers.get("Authorization", "").encode("utf-8")
+        digest = hashlib.sha256(supplied.removeprefix(b"Bearer ")).hexdigest()
+        accepted = (TOKEN is not None and hmac.compare_digest(supplied, ("Bearer " + TOKEN).encode("utf-8"))) or (
+            supplied.startswith(b"Bearer ") and any(hmac.compare_digest(digest, d) for d in KEY_DIGESTS)
+        )
+        if not accepted:
             self.reply(401, {"error": "Bearer authentication required"})
             return False
         return True
 
     def _read_body_bytes(self, max_bytes: int, deadline_secs: float = 45.0) -> bytes:
+        if self.upload_id:
+            return self._read_upload(max_bytes)
         if self.headers.get("Transfer-Encoding"):
             raise ValueError("Transfer-Encoding is not supported")
         try:
@@ -955,6 +1116,25 @@ class Handler(BaseHTTPRequestHandler):
             remaining -= len(chunk)
         self.connection.settimeout(60)
         return b"".join(chunks)
+
+    def _read_upload(self, max_bytes: int) -> bytes:
+        """Return the file a client PUT to the Blob store, in place of a request body."""
+        response = blobstore.open_blob(f"uploads/{self.upload_id}")
+        if response is None:
+            raise ValueError("Upload not found; PUT the file to the upload URL first, or request a new upload")
+        with response:
+            length = int(response.headers.get("Content-Length") or 0)
+            if not 0 < length <= max_bytes:
+                raise OverflowError(f"Body must be 1 byte to {max_bytes} bytes")
+            return response.read()
+
+    def _handle_upload_slot(self):
+        if not SHARED:
+            return self.reply(404, {"error": "Direct uploads need a shared Blob store; send the file as the request body"})
+        key = uuid.uuid4().hex
+        expires_at = time.time() + UPLOAD_SLOT_SECONDS
+        slot = blobstore.client_upload(f"uploads/{key}", MAX_INPUT, expires_at)
+        return self.reply(201, {"id": key, **slot, "max_bytes": MAX_INPUT, "expires_at": expires_at})
 
     def _serve_static(self, req_path: str) -> bool:
         if not STATIC_DIR or not STATIC_DIR.is_dir():
@@ -980,6 +1160,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
         return True
 
+    @_shared_storage_errors
     def do_GET(self):
         parsed = urlsplit(self.path)
         path = parsed.path
@@ -1008,6 +1189,8 @@ class Handler(BaseHTTPRequestHandler):
                         "mesh_repair": True,
                         "mesh_auto_orient": True,
                         "mesh_inspect": True,
+                        "shared_storage": SHARED,
+                        "direct_uploads": SHARED,
                         "profiles_count": len(CATALOG.profiles),
                         "vendors_count": len(CATALOG.vendors),
                     },
@@ -1099,66 +1282,63 @@ class Handler(BaseHTTPRequestHandler):
         if cfg_match:
             with LOCK:
                 expire()
-                cfg = CONFIGS.get(cfg_match[1])
-                if not cfg:
-                    return self.reply(404, {"error": "Configuration not found or expired"})
-                return self.reply(200, cfg)
+            cfg = find_config(cfg_match[1])
+            if not cfg:
+                return self.reply(404, {"error": "Configuration not found or expired"})
+            return self.reply(200, cfg)
 
         if path == "/v1/jobs":
             with LOCK:
                 expire()
-                items = sorted(JOBS.values(), key=lambda j: j.get("created_at", 0), reverse=True)
-                brief = [
-                    {
-                        "id": j["id"],
-                        "status": j["status"],
-                        "preset": j.get("preset"),
-                        "configuration_id": j.get("configuration_id"),
-                        "created_at": j.get("created_at"),
-                        "finished_at": j.get("finished_at"),
-                        "summary": j.get("summary"),
-                        "error": j.get("error"),
-                    }
-                    for j in items
-                ]
-                return self.reply(200, {"jobs": brief})
+            items = sorted(all_jobs(), key=lambda j: j.get("created_at", 0), reverse=True)
+            brief = [
+                {
+                    "id": j["id"],
+                    "status": j["status"],
+                    "preset": j.get("preset"),
+                    "configuration_id": j.get("configuration_id"),
+                    "created_at": j.get("created_at"),
+                    "finished_at": j.get("finished_at"),
+                    "summary": j.get("summary"),
+                    "error": j.get("error"),
+                }
+                for j in items
+            ]
+            return self.reply(200, {"jobs": brief})
 
         job_match = re.fullmatch(r"/v1/jobs/([a-f0-9]{32})(/(gcode|3mf))?", path)
         if job_match:
             with LOCK:
                 expire()
-                job = JOBS.get(job_match[1])
-                if not job:
-                    return self.reply(404, {"error": "Job not found or expired"})
-                sub = job_match[3]
-                if not sub:
-                    return self.reply(200, job)
-                if job["status"] != "succeeded":
-                    return self.reply(409, {"error": "Job has not succeeded", "status": job["status"]})
+            job = find_job(job_match[1])
+            if not job:
+                return self.reply(404, {"error": "Job not found or expired"})
+            sub = job_match[3]
+            if not sub:
+                return self.reply(200, job)
+            if job["status"] != "succeeded":
+                return self.reply(409, {"error": "Job has not succeeded", "status": job["status"]})
 
-                if sub == "3mf":
-                    path_3mf = DATA / job["id"] / "output.3mf"
-                    if not path_3mf.is_file():
-                        return self.reply(404, {"error": "Sliced 3MF not available for this job"})
-                    fh = path_3mf.open("rb")
-                    length = os.fstat(fh.fileno()).st_size
-                    ctype = "model/3mf"
-                    fname = f"{job['id']}.3mf"
-                else:
-                    plate_param = (query.get("plate") or ["1"])[0]
-                    try:
-                        plate_num = int(plate_param)
-                    except ValueError:
-                        return self.reply(400, {"error": "Invalid plate index"})
-                    target = DATA / job["id"] / (f"plate_{plate_num}.gcode" if plate_num > 1 else "output.gcode")
-                    if not target.is_file():
-                        target = DATA / job["id"] / f"plate_{plate_num}.gcode"
-                    if not target.is_file():
-                        return self.reply(404, {"error": f"Plate {plate_num} G-code not found"})
-                    fh = target.open("rb")
-                    length = os.fstat(fh.fileno()).st_size
-                    ctype = "text/x.gcode"
-                    fname = f"{job['id']}_plate_{plate_num}.gcode" if plate_num > 1 else f"{job['id']}.gcode"
+            if sub == "3mf":
+                output = open_output(job["id"], "output.3mf")
+                if not output:
+                    return self.reply(404, {"error": "Sliced 3MF not available for this job"})
+                ctype = "model/3mf"
+                fname = f"{job['id']}.3mf"
+            else:
+                plate_param = (query.get("plate") or ["1"])[0]
+                try:
+                    plate_num = int(plate_param)
+                except ValueError:
+                    return self.reply(400, {"error": "Invalid plate index"})
+                output = (plate_num == 1 and open_output(job["id"], "output.gcode")) or open_output(
+                    job["id"], f"plate_{plate_num}.gcode"
+                )
+                if not output:
+                    return self.reply(404, {"error": f"Plate {plate_num} G-code not found"})
+                ctype = "text/x.gcode"
+                fname = f"{job['id']}_plate_{plate_num}.gcode" if plate_num > 1 else f"{job['id']}.gcode"
+            fh, length = output
 
             with fh:
                 self.send_response(200)
@@ -1176,6 +1356,7 @@ class Handler(BaseHTTPRequestHandler):
 
         return self.reply(404, {"error": "Not found"})
 
+    @_shared_storage_errors
     def do_DELETE(self):
         if not self.authenticated():
             return
@@ -1185,8 +1366,9 @@ class Handler(BaseHTTPRequestHandler):
         if cfg_match:
             with LOCK:
                 expire()
-                if cfg_match[1] not in CONFIGS:
-                    return self.reply(404, {"error": "Configuration not found or expired"})
+            if not find_config(cfg_match[1]):
+                return self.reply(404, {"error": "Configuration not found or expired"})
+            with LOCK:
                 delete_config(cfg_match[1])
             self.send_response(204)
             self._add_cors_headers()
@@ -1199,14 +1381,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {"error": "Not found"})
         with LOCK:
             expire()
-            job = JOBS.get(match[1])
-            if not job:
-                return self.reply(404, {"error": "Job not found or expired"})
-            if job["status"] not in ("succeeded", "failed"):
-                return self.reply(
-                    409,
-                    {"error": "Only terminal jobs can be deleted", "status": job["status"]},
-                )
+        job = find_job(match[1])
+        if not job:
+            return self.reply(404, {"error": "Job not found or expired"})
+        if job["status"] not in ("succeeded", "failed"):
+            return self.reply(
+                409,
+                {"error": "Only terminal jobs can be deleted", "status": job["status"]},
+            )
+        with LOCK:
             delete_job(job["id"])
         self.send_response(204)
         self._add_cors_headers()
@@ -1241,14 +1424,17 @@ class Handler(BaseHTTPRequestHandler):
 
         with LOCK:
             expire()
-            existing = CONFIGS.get(resolved["id"])
-            if existing:
-                return self.reply(201, existing)
-            if len(CONFIGS) >= MAX_CONFIG_HANDLES:
+        existing = find_config(resolved["id"])
+        if existing:
+            return self.reply(201, existing)
+        handles = config_handles()
+        with LOCK:
+            if not SHARED:
+                handles = config_handles()
+            if len(handles) >= MAX_CONFIG_HANDLES:
                 # Evict oldest configuration handle when no auth / browser session churn, else 429
                 if not AUTH_REQUIRED:
-                    oldest_id = min(CONFIGS, key=lambda k: CONFIGS[k].get("created_at", 0))
-                    delete_config(oldest_id)
+                    delete_config(min(handles, key=handles.__getitem__))
                 else:
                     return self.reply(429, {"error": "Configuration handle capacity reached"})
             now = time.time()
@@ -1296,10 +1482,9 @@ class Handler(BaseHTTPRequestHandler):
             config_id = cfg_ids[0]
             with LOCK:
                 expire()
-                cfg = CONFIGS.get(config_id)
-                if not cfg:
-                    return self.reply(404, {"error": "Configuration not found or expired"})
-                config_snapshot = json.loads(json.dumps(cfg))
+            config_snapshot = find_config(config_id)
+            if not config_snapshot:
+                return self.reply(404, {"error": "Configuration not found or expired"})
             build_volume = config_snapshot["build_volume_mm"]
             preserve_xy = config_snapshot.get("placement") == "preserve_xy"
             max_body = MAX_INPUT
@@ -1323,6 +1508,16 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             return self.reply(400, {"error": "Invalid Content-Length"})
+        uploaded = None
+        if self.upload_id and not is_json:
+            try:
+                uploaded = self._read_upload(max_body)
+            except OverflowError:
+                length = max_body + 1
+            except ValueError as exc:
+                return self.reply(400, {"error": str(exc)})
+            else:
+                length = len(uploaded)
         if not 0 < length <= max_body:
             limit_mb = max_body // (1024 * 1024)
             return self.reply(413, {"error": f"Model body must be 1 byte to {limit_mb} MiB"})
@@ -1342,7 +1537,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(mid, str) or not re.fullmatch(r"[a-f0-9]{64}", mid):
                     return self.reply(400, {"error": "Each object requires a 64-hex mesh_id"})
                 mpath = MESHES_DIR / f"{mid}.stl"
-                if not mpath.is_file():
+                if not mpath.is_file() and not (SHARED and blobstore.download(f"meshes/{mid}.stl", mpath)):
                     return self.reply(404, {"error": f"Staged mesh {mid} not found", "missing_mesh_id": mid})
                 try:
                     os.utime(mpath, None)
@@ -1359,14 +1554,17 @@ class Handler(BaseHTTPRequestHandler):
             is_3mf = use_staged_3mf
             is_stl = not use_staged_3mf
 
+        retained = all_jobs()
         with LOCK:
             expire()
             pending = sum(j["status"] in ("queued", "running", "uploading") for j in JOBS.values())
             if pending >= MAX_PENDING:
                 return self.reply(429, {"error": "Queue capacity reached; retry shortly"})
-            if len(JOBS) >= MAX_RETAINED:
+            if not SHARED:
+                retained = list(JOBS.values())
+            if len(retained) >= MAX_RETAINED:
                 # In browser no-auth mode, auto-evict oldest terminal job so users never hit dead capacity
-                terminal_jobs = [j for j in JOBS.values() if j["status"] in ("succeeded", "failed")]
+                terminal_jobs = [j for j in retained if j["status"] in ("succeeded", "failed")]
                 if not AUTH_REQUIRED and terminal_jobs:
                     oldest = min(terminal_jobs, key=lambda j: j.get("created_at", 0))
                     delete_job(oldest["id"])
@@ -1406,6 +1604,9 @@ class Handler(BaseHTTPRequestHandler):
                     first = staged_objects[0]
                     _write_transformed_stl(MESHES_DIR / f"{first['mesh_id']}.stl", first, input_path)
                 model_sha = hashlib.sha256(input_path.read_bytes()).hexdigest()
+            elif uploaded is not None:
+                input_path.write_bytes(uploaded)
+                model_sha = hashlib.sha256(uploaded).hexdigest()
             else:
                 deadline = time.monotonic() + 45
                 hasher = hashlib.sha256()
@@ -1435,10 +1636,7 @@ class Handler(BaseHTTPRequestHandler):
             raise
         except Exception as exc:  # noqa: BLE001
             with LOCK:
-                shutil.rmtree(directory, ignore_errors=True)
-                DB.execute("DELETE FROM jobs WHERE id=?", (key,))
-                DB.commit()
-                JOBS.pop(key, None)
+                delete_job(key)
             return self.reply(
                 422,
                 {"error": str(exc) if isinstance(exc, ValueError) else "Upload failed or exceeded deadline"},
@@ -1472,6 +1670,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             tmp_path.unlink(missing_ok=True)
             return self.reply(422, {"error": str(exc)})
+        if SHARED:
+            blobstore.put_file(f"meshes/{sha}.stl", target, "model/stl")
 
         with LOCK:
             _prune_staged_meshes()
@@ -1487,12 +1687,39 @@ class Handler(BaseHTTPRequestHandler):
             },
         )
 
+    @_shared_storage_errors
     def do_POST(self):
         if not self.authenticated():
             return
         parsed = urlsplit(self.path)
         query = parse_qs(parsed.query, keep_blank_values=True)
         path = parsed.path
+        upload_ids = query.pop("upload", None)
+        if upload_ids is not None:
+            if not SHARED:
+                return self.reply(400, {"error": "Direct uploads need a shared Blob store; send the file as the request body"})
+            if len(upload_ids) != 1 or not re.fullmatch(r"[a-f0-9]{32}", upload_ids[0]):
+                return self.reply(400, {"error": "upload must be one 32-hex upload ID from POST /v2/uploads"})
+            self.upload_id = upload_ids[0]
+            if not self.headers.get("Content-Type"):
+                # Some runtimes (Executor apps) drop Content-Type from a POST without a body; use
+                # the type the client gave the Blob store when it uploaded the file.
+                response = blobstore.open_blob(f"uploads/{self.upload_id}")
+                if response is not None:
+                    with response:
+                        self.headers["Content-Type"] = response.headers.get("Content-Type", "")
+            try:
+                return self._dispatch_post(path, query)
+            finally:
+                try:
+                    blobstore.delete([f"uploads/{self.upload_id}"])
+                except blobstore.ERRORS as exc:
+                    print(f"Could not delete consumed upload {self.upload_id}: {exc}", flush=True)
+        return self._dispatch_post(path, query)
+
+    def _dispatch_post(self, path: str, query: dict):
+        if path == "/v2/uploads":
+            return self._handle_upload_slot()
 
         if path == "/v2/profiles/resolve":
             return self._handle_configuration_post(persist=False)

@@ -109,6 +109,41 @@ async function apiResponse(
   init: RequestInit = {},
   authenticated = true,
 ) {
+  // Vercel rejects request bodies over 4.5 MB, so larger models go straight to the backend's
+  // Blob store and the request names the upload. Without shared storage the backend answers 404
+  // and the model goes in the body.
+  if (
+    init.body instanceof Uint8Array &&
+    init.body.byteLength > 4 * 1024 * 1024
+  ) {
+    const slotResponse = await ctx.fetch(`${ORIGIN}/v2/uploads`, {
+      method: "POST",
+      redirect: "manual",
+      signal: ctx.signal,
+      headers: { Authorization: `Bearer ${await apiKey(ctx)}` },
+    });
+    if (slotResponse.status === 201) {
+      const slot = (await slotResponse.json()) as {
+        id: string;
+        upload_url: string;
+        method: string;
+        headers: Record<string, string>;
+      };
+      const uploaded = await ctx.fetch(slot.upload_url, {
+        method: slot.method,
+        signal: ctx.signal,
+        headers: { ...slot.headers, "x-content-type": "model/stl" },
+        body: init.body,
+      });
+      await uploaded.body?.cancel();
+      if (!uploaded.ok)
+        throw new Error(`Model upload returned HTTP ${uploaded.status}.`);
+      path = `${path}${path.includes("?") ? "&" : "?"}upload=${slot.id}`;
+      init = { ...init, body: undefined };
+    } else {
+      await slotResponse.body?.cancel();
+    }
+  }
   return ctx.fetch(`${ORIGIN}${path}`, {
     ...init,
     redirect: "manual",

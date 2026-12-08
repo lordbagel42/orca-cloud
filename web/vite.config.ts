@@ -211,7 +211,7 @@ function orcaBundledDevPlugin(): Plugin {
           return;
         }
 
-        // Stateless presigned S3 PUT forwarder matching web/worker/index.ts for local dev
+        // Stateless presigned S3 PUT forwarder for local dev
         if (pathname === "/bambu-upload" && reqNode.method === "PUT") {
           const target = String(reqNode.headers["x-upload-target"] || "");
           let parsed: URL;

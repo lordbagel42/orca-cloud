@@ -4,16 +4,13 @@ State as of 2026-11-29. Source thread: https://ampcode.com/threads/T-01a20cfc-f1
 
 ## What is live
 
-- **Web UI**: https://orca.bagelindustries.com, served by the Cloudflare Worker `orca-cloud-web` (`web/worker/index.ts`, `web/wrangler.jsonc`). Worker observability (logs) is enabled.
-- **Slicing backend**: the native OrcaSlicer 2.5.0 API (`backend/`). The Worker proxies it at `/api/*` and serves `/v1/*`, `/v2/*`, `/healthz` and `/openapi.json` directly.
-- **Bambu Cloud proxy**: the Worker forwards `/bambu-api/*` to `https://bambuapi.raygen.dev` (bambu-api from `lordbagel42/bambu-rea`) and `PUT /bambu-upload` to Bambu's presigned S3 URLs. Bambu credentials and printers live only in the browser's `localStorage`; there are no Orca Cloud accounts.
+Everything runs in the Vercel project `orca-cloud`; the README's Deployment section has the details.
 
-Every push to `main` deploys the Worker through Cloudflare Workers Builds (trigger "Deploy production (main)" on `orca-cloud-web`): it runs `pnpm install --frozen-lockfile && pnpm run build` and `npx wrangler deploy` in `web/`, with `PNPM_VERSION=12.0.0`. Build logs are in the Worker's Deployments tab in the Cloudflare dashboard. To deploy by hand from `web/`:
+- **Web UI**: https://orca.bagelindustries.com, the `web` service (static Vite build).
+- **Slicing backend**: the native OrcaSlicer 2.5.0 API (`backend/`), the `backend` container service. It serves `/v1/*`, `/v2/*`, `/healthz` and `/openapi.json` with bearer keys and `/api/*` without one for the web UI.
+- **Bambu Cloud proxy**: a rewrite in `vercel.json` forwards `/bambu-api/v1/*` to `https://bambuapi.raygen.dev` (bambu-api from `lordbagel42/bambu-rea`). Bambu credentials and printers live only in the browser's `localStorage`; there are no Orca Cloud accounts.
 
-```sh
-pnpm web:build
-pnpm --allow-build=esbuild --allow-build=workerd dlx wrangler@4 deploy
-```
+Deploy by hand from the repository root with `vercel deploy --prod`.
 
 Checks: `pnpm check && pnpm test && pnpm web:build`.
 
@@ -49,5 +46,5 @@ The fix belongs in bambu-api (`lordbagel42/bambu-rea`, deployed source in `/home
 
 - `web/src/lib/bambuApi.ts`: Bambu client, upload pipeline, `/my/task` body, `ensureBambuPrinterModelId`.
 - `web/src/components/PrintPlateModal.tsx`, `BambuCloudModal.tsx`, `web/src/store/useBambuCloud.ts`: UI and browser-local state.
-- `web/worker/index.ts` and `web/vite.config.ts`: production and dev proxies for `/bambu-api` and `/bambu-upload`.
+- `vercel.json` and `web/vite.config.ts`: production and dev proxies for `/bambu-api`.
 - bambu-api telemetry: Nomad allocation stdout on `192.168.0.230:4646` (LAN only; read it from homelab-amp with `bambu-telemetry`). It is not exported to Axiom.

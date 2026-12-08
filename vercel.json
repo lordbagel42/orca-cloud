@@ -1,0 +1,37 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "web": {
+      "root": "web/",
+      "framework": "vite",
+      "installCommand": "pnpm install --frozen-lockfile",
+      "buildCommand": "pnpm run build",
+      "outputDirectory": "dist",
+      "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+    },
+    "backend": {
+      "root": "backend/",
+      "runtime": "container"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/bambu-api/v1/:route(healthz|me|keys|auth|printers|devices|cloud)",
+      "destination": "https://bambuapi.raygen.dev/v1/:route"
+    },
+    {
+      "source": "/bambu-api/v1/:route(keys|auth|printers|devices|cloud)/:path+",
+      "destination": "https://bambuapi.raygen.dev/v1/:route/:path+"
+    },
+    { "source": "/healthz", "destination": { "service": "backend" } },
+    { "source": "/openapi.json", "destination": { "service": "backend" } },
+    { "source": "/:prefix(api|v1|v2)/:path*", "destination": { "service": "backend" } },
+    { "source": "/(.*)", "destination": { "service": "web" } }
+  ],
+  "headers": [
+    {
+      "source": "/bambu-api/(.*)",
+      "headers": [{ "key": "Cache-Control", "value": "no-store" }]
+    }
+  ]
+}

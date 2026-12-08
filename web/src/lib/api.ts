@@ -82,6 +82,40 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   return run;
 }
 
+const DIRECT_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Hosts such as Vercel reject request bodies over 4.5 MB, so larger models go straight to the
+ * backend's Blob store and the request names the upload in its query. Backends without shared
+ * storage (local runs) answer 404 to `/v2/uploads`, and the model goes in the body as before.
+ */
+async function withModel(
+  path: string,
+  bytes: Uint8Array,
+  contentType: string
+): Promise<{ path: string; body?: Blob }> {
+  const body = new Blob([bytes.buffer as ArrayBuffer], { type: contentType });
+  if (bytes.byteLength > DIRECT_UPLOAD_BYTES) {
+    const slotResp = await fetch(urlFor("/v2/uploads"), { method: "POST", headers: buildHeaders() });
+    if (slotResp.status === 201) {
+      const slot = (await slotResp.json()) as {
+        id: string;
+        upload_url: string;
+        method: string;
+        headers: Record<string, string>;
+      };
+      const uploaded = await fetch(slot.upload_url, {
+        method: slot.method,
+        headers: { ...slot.headers, "x-content-type": contentType },
+        body,
+      });
+      if (!uploaded.ok) throw new Error(`Model upload failed (${uploaded.status})`);
+      return { path: `${path}${path.includes("?") ? "&" : "?"}upload=${slot.id}` };
+    }
+  }
+  return { path, body };
+}
+
 export async function getHealth(): Promise<BackendHealth> {
   return fetchJson<BackendHealth>("/healthz");
 }
@@ -182,11 +216,11 @@ export interface StagedMeshResult {
 }
 
 export async function stageMeshSTL(stlBytes: Uint8Array): Promise<StagedMeshResult> {
-  const body = new Blob([stlBytes.buffer as ArrayBuffer], { type: "model/stl" });
-  return fetchJson<StagedMeshResult>("/v2/meshes", {
+  const staged = await withModel("/v2/meshes", stlBytes, "model/stl");
+  return fetchJson<StagedMeshResult>(staged.path, {
     method: "POST",
     headers: { "Content-Type": "model/stl" },
-    body,
+    body: staged.body,
   });
 }
 
@@ -236,8 +270,12 @@ export async function submitSliceJob(
   format: "stl" | "3mf"
 ): Promise<SliceJobRecord> {
   const contentType = format === "3mf" ? "model/3mf" : "model/stl";
-  const body = new Blob([payloadBytes.buffer as ArrayBuffer], { type: contentType });
-  return fetchJson<SliceJobRecord>(`/v2/jobs?configuration=${encodeURIComponent(configurationId)}`, {
+  const { path, body } = await withModel(
+    `/v2/jobs?configuration=${encodeURIComponent(configurationId)}`,
+    payloadBytes,
+    contentType
+  );
+  return fetchJson<SliceJobRecord>(path, {
     method: "POST",
     headers: { "Content-Type": contentType },
     body,
@@ -269,10 +307,11 @@ export async function download3mf(jobId: string): Promise<Blob> {
 }
 
 export async function nativeMeshRepair(stlBytes: Uint8Array): Promise<Uint8Array> {
-  const resp = await fetch(urlFor("/v2/mesh/repair"), {
+  const { path, body } = await withModel("/v2/mesh/repair", stlBytes, "model/stl");
+  const resp = await fetch(urlFor(path), {
     method: "POST",
     headers: buildHeaders({ "Content-Type": "model/stl" }),
-    body: new Blob([stlBytes.buffer as ArrayBuffer], { type: "model/stl" }),
+    body,
   });
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
@@ -282,10 +321,11 @@ export async function nativeMeshRepair(stlBytes: Uint8Array): Promise<Uint8Array
 }
 
 export async function nativeMeshAutoOrient(stlBytes: Uint8Array): Promise<Uint8Array> {
-  const resp = await fetch(urlFor("/v2/mesh/auto-orient"), {
+  const { path, body } = await withModel("/v2/mesh/auto-orient", stlBytes, "model/stl");
+  const resp = await fetch(urlFor(path), {
     method: "POST",
     headers: buildHeaders({ "Content-Type": "model/stl" }),
-    body: new Blob([stlBytes.buffer as ArrayBuffer], { type: "model/stl" }),
+    body,
   });
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
