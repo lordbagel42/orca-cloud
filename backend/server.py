@@ -1563,9 +1563,14 @@ class Handler(BaseHTTPRequestHandler):
             if not SHARED:
                 retained = list(JOBS.values())
             if len(retained) >= MAX_RETAINED:
-                # In browser no-auth mode, auto-evict oldest terminal job so users never hit dead capacity
-                terminal_jobs = [j for j in retained if j["status"] in ("succeeded", "failed")]
-                if not AUTH_REQUIRED and terminal_jobs:
+                # Keyless callers (no-auth mode or the browser's /api) auto-evict the oldest terminal
+                # job so users never hit dead capacity. With a key configured, browser requests only
+                # evict browser jobs, never an API client's results.
+                terminal_jobs = [
+                    j for j in retained
+                    if j["status"] in ("succeeded", "failed") and (not AUTH_REQUIRED or j.get("web"))
+                ]
+                if (not AUTH_REQUIRED or self.web_request) and terminal_jobs:
                     oldest = min(terminal_jobs, key=lambda j: j.get("created_at", 0))
                     delete_job(oldest["id"])
                 else:
@@ -1582,6 +1587,7 @@ class Handler(BaseHTTPRequestHandler):
                 "configuration_id": config_id,
                 "configuration": config_snapshot,
                 "input_format": "3mf" if is_3mf else "stl",
+                "web": self.web_request,
                 "created_at": now,
                 "expires_at": now + TTL,
                 "status_url": f"/v1/jobs/{key}",
