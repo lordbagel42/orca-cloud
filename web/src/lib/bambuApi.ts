@@ -598,7 +598,13 @@ export async function sendSlicedPlateToBambuPrinter(params: SendBambuPrintParams
   try {
     data = text ? (JSON.parse(text) as Record<string, unknown>) : null;
   } catch {
-    data = { error: text || `HTTP ${resp.status}` };
+    // Cloudflare replaces 5xx bodies from bambu-api with plain text such as "error code: 502".
+    data = {
+      error:
+        resp.status >= 500
+          ? `bambu-api could not start the print (HTTP ${resp.status}). The printer or Bambu Cloud rejected the job; check the printer screen for HMS errors.`
+          : text || `HTTP ${resp.status}`,
+    };
   }
 
   if (!resp.ok) {
