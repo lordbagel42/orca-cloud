@@ -22,6 +22,7 @@ import threading
 import time
 import uuid
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -221,7 +222,12 @@ def all_jobs() -> list[dict]:
         with LOCK:
             return json.loads(json.dumps(list(JOBS.values())))
     keys = [b["pathname"].split("/")[1] for b in blobstore.list_blobs("jobs/") if b["pathname"].endswith("/job.json")]
-    return [job for job in map(find_job, keys) if job]
+    if not keys:
+        return []
+    # Each record is its own Blob GET; fetching them one by one made every job submit wait on
+    # MAX_RETAINED round trips.
+    with ThreadPoolExecutor(max_workers=min(16, len(keys))) as pool:
+        return [job for job in pool.map(find_job, keys) if job]
 
 
 def output_names(job: dict) -> set[str]:
@@ -990,6 +996,9 @@ def worker_loop():
 
 
 def worker():
+    # Warm up on this thread, so a job that boots the instance waits for it instead of running a
+    # second OrcaSlicer alongside it on the one vCPU.
+    warm_up_orca()
     try:
         worker_loop()
     except BaseException:  # noqa: BLE001
@@ -998,6 +1007,38 @@ def worker():
 
 
 WORKER = threading.Thread(target=worker, daemon=True)
+
+
+def warm_up_orca():
+    """Slice a 10 mm cube once at boot so the first real job finds OrcaSlicer's files already
+    loaded. A browser opening the workspace polls /healthz, which is what boots a cold instance."""
+    work = Path(tempfile.mkdtemp(prefix="orca-warmup-", dir="/tmp"))
+    try:
+        c = [(x, y, z) for x in (90.0, 100.0) for y in (90.0, 100.0) for z in (0.0, 10.0)]
+        faces = [(0, 2, 1), (1, 2, 3), (4, 5, 6), (5, 7, 6), (0, 1, 4), (1, 5, 4),
+                 (2, 6, 3), (3, 6, 7), (0, 4, 2), (2, 4, 6), (1, 3, 5), (3, 7, 5)]
+        stl = bytearray(80) + struct.pack("<I", len(faces))
+        for a, b, d in faces:
+            stl += struct.pack("<12fH", 0, 0, 0, *c[a], *c[b], *c[d], 0)
+        (work / "cube.stl").write_bytes(stl)
+        started = time.monotonic()
+        rc, _, _ = _run_orca(
+            [
+                ORCA_BIN,
+                "--load-settings", f"{ROOT}/presets/process.json;{ROOT}/presets/printer.json",
+                "--load-filaments", f"{ROOT}/presets/filament.json",
+                "--curr-bed-type", "Textured PEI Plate",
+                "--arrange", "0", "--orient", "0",
+                "--slice", "0", "--outputdir", str(work), str(work / "cube.stl"),
+            ],
+            work,
+            timeout=120,
+        )
+        print(f"OrcaSlicer warm-up exited {rc} after {time.monotonic() - started:.1f}s", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"OrcaSlicer warm-up failed: {exc}", flush=True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _shared_storage_errors(method):
