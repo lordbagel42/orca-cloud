@@ -15,6 +15,7 @@ import {
   type MutationContext,
   type QueryContext,
 } from "apps";
+import { SETTING_SECTIONS } from "./sections.js";
 
 // Matches the existing Infisical provider so its managed account can be linked.
 const infisical = defineProvider({
@@ -33,12 +34,23 @@ const infisical = defineProvider({
 });
 const requirements = { user: { accounts: { infisical } } };
 type Context =
-  | QueryContext<typeof requirements>
-  | MutationContext<typeof requirements>;
+  QueryContext<typeof requirements> | MutationContext<typeof requirements>;
 const ORIGIN = "https://orca.bagelindustries.com";
 const PROJECT = "923d970a-8e38-48f5-8c38-e7197c1ce36c";
 
-async function apiKey(ctx: Context): Promise<string> {
+// One Infisical login per tool call, however many backend requests it makes.
+const apiKeys = new WeakMap<Context, Promise<string>>();
+function apiKey(ctx: Context): Promise<string> {
+  let key = apiKeys.get(ctx);
+  if (!key) {
+    key = fetchApiKey(ctx);
+    key.catch(() => apiKeys.delete(ctx));
+    apiKeys.set(ctx, key);
+  }
+  return key;
+}
+
+async function fetchApiKey(ctx: Context): Promise<string> {
   const account = ctx.user.accounts.infisical;
   const site = new URL(
     account.fields.siteUrl?.trim() || "https://app.infisical.com",
@@ -300,9 +312,380 @@ function jobPath(jobId: string) {
   return `/v1/jobs/${jobId}`;
 }
 
+type Profile = { vendor: string; name: string; instantiation?: boolean };
+type CompatibleProfile = Profile & {
+  is_default?: boolean;
+  is_recommended?: boolean;
+};
+type Compatible = {
+  vendor: string;
+  machine: string;
+  default_print_profile: string;
+  default_filament_profile: string;
+  machine_model?: {
+    default_bed_type?: string;
+    not_support_bed_types?: string[];
+  };
+  processes: CompatibleProfile[];
+  filaments: CompatibleProfile[];
+};
+const BED_TYPES = [
+  "Cool Plate",
+  "Textured Cool Plate",
+  "Engineering Plate",
+  "High Temp Plate",
+  "Textured PEI Plate",
+  "Smooth PEI Plate",
+  "Supertack Plate",
+];
+
+async function getJson<T>(
+  ctx: Context,
+  path: string,
+  init: RequestInit = {},
+  authenticated = false,
+): Promise<T> {
+  const result = await jsonRequest(ctx, path, init, authenticated);
+  if (!result.ok) {
+    const data = result.data as { error?: string; issues?: unknown } | null;
+    throw new Error(
+      `Orca API HTTP ${result.http_status}: ${data?.error ?? JSON.stringify(data).slice(0, 500)}`,
+    );
+  }
+  return result.data as T;
+}
+
+const words = (s: string) =>
+  s
+    .toLowerCase()
+    .split(/[\s_@]+/)
+    .filter(Boolean);
+// Words before " @", which only repeats the printer in vendor profile names.
+const titleWords = (s: string) => words(s.replace(/@.*$/, ""));
+
+// Picks one profile by name: exact match, then names containing every word of
+// the query, preferring the fewest extra words, then recommended profiles.
+function pickProfile<T extends CompatibleProfile>(
+  kind: string,
+  query: string,
+  options: T[],
+): T {
+  const q = query.trim().toLowerCase();
+  const exact = options.filter((o) => o.name.toLowerCase() === q);
+  if (exact.length) return exact[0];
+  const want = words(q);
+  let hits = options.filter((o) => {
+    const have = new Set(words(o.name));
+    return want.every((w) => have.has(w));
+  });
+  if (!hits.length)
+    hits = options.filter((o) =>
+      want.every((w) => o.name.toLowerCase().includes(w)),
+    );
+  if (hits.length === 1) return hits[0];
+  if (hits.length > 1) {
+    const extra = (o: T) => titleWords(o.name).length - want.length;
+    const fewest = Math.min(...hits.map(extra));
+    let best = hits.filter((o) => extra(o) === fewest);
+    if (best.length > 1) {
+      const preferred = best.filter((o) => o.is_default || o.is_recommended);
+      if (preferred.length === 1) best = preferred;
+    }
+    if (best.length === 1) return best[0];
+  }
+  const list = (hits.length ? hits : options).slice(0, 15).map((o) => o.name);
+  throw new Error(
+    `${hits.length ? "Several" : "No"} ${kind} profiles match "${query}". Pass one of these exact names: ${list.join(" | ")}`,
+  );
+}
+
+async function pickMachine(
+  ctx: Context,
+  printer: string,
+  nozzle?: string,
+): Promise<Profile> {
+  const base = printer
+    .replace(/\s*\d+(\.\d+)?\s*(mm)?\s*nozzle\s*$/i, "")
+    .trim();
+  const found = await getJson<{ profiles: Profile[] }>(
+    ctx,
+    `/v2/profiles?${new URLSearchParams({ kind: "machine", q: base, limit: "100" })}`,
+  );
+  const machines = found.profiles.filter((p) => p.instantiation !== false);
+  if (nozzle)
+    return pickProfile(
+      "printer",
+      `${base} ${nozzle.replace(/\s*mm$/i, "")} nozzle`,
+      machines,
+    );
+  try {
+    return pickProfile("printer", printer, machines);
+  } catch (error) {
+    // Several nozzle variants: use the stock 0.4 mm one, as slicers do.
+    try {
+      return pickProfile("printer", `${base} 0.4 nozzle`, machines);
+    } catch {
+      throw error;
+    }
+  }
+}
+
+function settingValue(value: Json): Json {
+  if (typeof value === "boolean") return value ? "1" : "0";
+  if (typeof value === "number") return String(value);
+  if (Array.isArray(value))
+    return value.map((v) => settingValue(v as Json)) as Json;
+  return value;
+}
+
+const SliceInput = jsonSchema({
+  type: "object",
+  properties: {
+    ...ModelProperties,
+    printer: {
+      type: "string",
+      minLength: 1,
+      description:
+        'Printer name as people say it, e.g. "Bambu Lab A1 mini" or "Prusa MK4". Fuzzy-matched against the Orca catalog.',
+    },
+    nozzle: {
+      type: "string",
+      description:
+        'Nozzle diameter in mm, e.g. "0.6". Match the printer\'s installed nozzle (printer_status shows it).',
+    },
+    process: {
+      type: "string",
+      description:
+        'Process/quality profile, e.g. "0.20mm Standard". Default: the printer\'s default profile.',
+    },
+    filament: {
+      type: "string",
+      description:
+        'Filament profile, e.g. "Generic PLA High Speed" or "Bambu PETG Basic". Default: the printer\'s default filament.',
+    },
+    overrides: {
+      type: "object",
+      description:
+        'Orca setting overrides by key, e.g. {"wall_loops": 2, "sparse_infill_density": "0%", "enable_support": true, "nozzle_temperature": 215}. Each key goes to the section (printer, process or filament) that defines it; see the settings tool for keys.',
+    },
+    bed_type: {
+      type: "string",
+      enum: BED_TYPES,
+      description: "Build plate; default the printer's default plate.",
+    },
+  },
+  required: ["printer"],
+  oneOf: ModelChoice,
+  additionalProperties: false,
+});
+
+type JobRecord = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+// A short, decision-ready view of a job, instead of the 200 KB raw record.
+function jobSummary(job: JobRecord): Json {
+  const id = String(job.id);
+  const requested = job.configuration?.requested ?? {};
+  const evidence = job.feedback?.field_evidence?.fields ?? {};
+  const overrides: Record<string, unknown> = {};
+  for (const section of ["printer", "process", "filament"]) {
+    for (const [key, value] of Object.entries(
+      requested[section]?.overrides ?? {},
+    )) {
+      const e = evidence[`${section}.${key}`];
+      overrides[key] = e
+        ? { requested: value, exported: e.exported, status: e.status }
+        : { requested: value };
+    }
+  }
+  const summary = job.summary ?? {};
+  const warnings = [
+    ...(job.configuration?.validation?.issues ?? []).map(
+      (i: { message?: string }) => i.message ?? JSON.stringify(i),
+    ),
+    ...(
+      (job.feedback?.native_result?.sliced_plates ?? []) as {
+        warning_message?: string;
+      }[]
+    )
+      .map((p) => p.warning_message)
+      .filter(Boolean),
+  ];
+  const out: Record<string, unknown> = {
+    jobId: id,
+    status: job.status,
+    printer: requested.printer?.profile?.name,
+    process: requested.process?.profile?.name,
+    filament: requested.filament?.profile?.name,
+    bed_type: requested.bed_type,
+    model_dimensions_mm: job.model_dimensions_mm,
+  };
+  if (Object.keys(overrides).length) out.overrides = overrides;
+  if (job.status === "succeeded") {
+    out.estimate = {
+      print_time: summary.estimated_print_time,
+      filament_grams: Number(summary.filament_used_grams),
+      filament_meters: Number(summary.filament_used_mm) / 1000,
+      layers: Number(summary.layer_count),
+      plates: summary.plate_count,
+    };
+    if (summary.has_3mf) {
+      out.file_url = `${ORIGIN}/api/v1/jobs/${id}/3mf`;
+      out.next =
+        "To print on a Bambu printer, call bambu-printers print_file with {serial, file_url}. The file expires with the job after 24 hours.";
+    }
+    out.gcode_url = `${ORIGIN}/api/v1/jobs/${id}/gcode`;
+  } else if (job.status === "failed") {
+    out.error =
+      job.error ?? job.feedback?.error ?? job.feedback?.native_log_tail;
+  } else {
+    out.next =
+      "Still slicing; call sliceStatus with this jobId in a few seconds.";
+  }
+  if (warnings.length) out.warnings = warnings;
+  return JSON.parse(JSON.stringify(out)) as Json;
+}
+
+async function waitForJob(ctx: Context, jobId: string, seconds: number) {
+  const deadline = Date.now() + seconds * 1000;
+  for (;;) {
+    const job = (await (
+      await request(ctx, jobPath(jobId))
+    ).json()) as JobRecord;
+    if (
+      job.status === "succeeded" ||
+      job.status === "failed" ||
+      Date.now() > deadline
+    )
+      return job;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+}
+
 export default defineApp(requirements, {
   tools: router(
     {
+      slice: mutation(
+        {
+          description:
+            'Slice an STL in one call with plain names: printer (e.g. "Bambu Lab A1 mini"), optional nozzle, process, filament, setting overrides and bed type. Waits for OrcaSlicer and returns a short summary: profiles used, how each override was applied, print time, filament grams, layers, warnings, and file_url, a sliced .gcode.3mf that bambu-printers print_file accepts. Ambiguous names return the exact choices. Never starts a print.',
+          input: SliceInput,
+          output: json(),
+        },
+        async (ctx: MutationContext<typeof requirements>, input) => {
+          const values = jsonObject(input);
+          const model = await loadStl(ctx, modelInput(input));
+          const machine = await pickMachine(
+            ctx,
+            String(values.printer),
+            values.nozzle ? String(values.nozzle) : undefined,
+          );
+          const compat = await getJson<Compatible>(
+            ctx,
+            `/v2/profiles/compatible?${new URLSearchParams({ vendor: machine.vendor, machine: machine.name })}`,
+          );
+          const process = values.process
+            ? pickProfile("process", String(values.process), compat.processes)
+            : (compat.processes.find(
+                (p) => p.name === compat.default_print_profile,
+              ) ?? compat.processes.find((p) => p.is_default));
+          const filament = values.filament
+            ? pickProfile("filament", String(values.filament), compat.filaments)
+            : (compat.filaments.find(
+                (f) => f.name === compat.default_filament_profile,
+              ) ?? compat.filaments.find((f) => f.is_default));
+          const choices = (list: Profile[]) =>
+            list
+              .slice(0, 15)
+              .map((p) => p.name)
+              .join(" | ");
+          if (!process)
+            throw new Error(
+              `${machine.name} has no default process. Pass process as one of: ${choices(compat.processes)}`,
+            );
+          if (!filament)
+            throw new Error(
+              `${machine.name} has no default filament. Pass filament as one of: ${choices(compat.filaments)}`,
+            );
+          const defaultBed = compat.machine_model?.default_bed_type;
+          const bedType = String(
+            values.bed_type ??
+              (defaultBed && BED_TYPES.includes(defaultBed)
+                ? defaultBed
+                : "Textured PEI Plate"),
+          );
+          const configuration: Record<
+            string,
+            Record<string, unknown> | string
+          > = {
+            printer: {
+              profile: { vendor: machine.vendor, name: machine.name },
+            },
+            process: {
+              profile: { vendor: process.vendor, name: process.name },
+            },
+            filament: {
+              profile: { vendor: filament.vendor, name: filament.name },
+            },
+            bed_type: bedType,
+          };
+
+          // Each override goes to the section that defines the key across the
+          // whole Orca catalog; the backend reports unknown keys.
+          const overrides = values.overrides
+            ? jsonObject(values.overrides)
+            : {};
+          for (const [key, value] of Object.entries(overrides)) {
+            const target = configuration[
+              SETTING_SECTIONS[key] ?? "process"
+            ] as { overrides?: Record<string, Json> };
+            target.overrides = {
+              ...target.overrides,
+              [key]: settingValue(value),
+            };
+          }
+
+          const created = await jsonRequest(
+            ctx,
+            "/v2/configurations",
+            configurationBody({ configuration } as Json),
+          );
+          if (!created.ok) {
+            const data = created.data as { error?: string; issues?: unknown[] };
+            throw new Error(
+              `Configuration rejected: ${data.error ?? ""} ${JSON.stringify(data.issues ?? []).slice(0, 1500)}`,
+            );
+          }
+          const configurationId = (created.data as { id: string }).id;
+          const job = await jsonRequest(
+            ctx,
+            `/v2/jobs?configuration=${configurationId}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "model/stl" },
+              body: model,
+            },
+          );
+          if (!job.ok) {
+            const data = job.data as { error?: string };
+            throw new Error(
+              `Slice job rejected (HTTP ${job.http_status}): ${data.error ?? JSON.stringify(data).slice(0, 800)}`,
+            );
+          }
+          return jobSummary(
+            await waitForJob(ctx, (job.data as { id: string }).id, 50),
+          );
+        },
+      ),
+      sliceStatus: query(
+        {
+          description:
+            "Short summary of a slice job by jobId (status, profiles, overrides, estimates, warnings, file_url). Waits up to 30 s for it to finish.",
+          input: JobInput,
+          output: json(),
+        },
+        async (ctx: QueryContext<typeof requirements>, { jobId }) =>
+          jobSummary(await waitForJob(ctx, jobId, 30)),
+      ),
       health: query(
         {
           description: "Check the native OrcaSlicer service and its limits.",
@@ -522,7 +905,8 @@ export default defineApp(requirements, {
       description:
         "Native OrcaSlicer jobs on the homelab, with credentials resolved server-side from Infisical.",
       instructions:
-        "For configurable slicing, use profiles and settings, then resolveConfiguration or createConfiguration with printer/process/filament/bed_type. Check ok and http_status on v2 tool results; detailed backend data, including validation failures, is preserved in data. Static configuration acceptance is not native validation. Use the immutable configurationId with createConfiguredJob; sourceUrl accepts public HTTPS STL up to 20 MiB and stlBase64 accepts up to 4 MiB decoded. STL units are millimeters. Keep data.id and poll getJob in later calls. Examine requested/resolved/exported values, native diagnostics, field comparisons and output checks; distinguish loaded settings from observed toolpath behavior, and never infer physical safety. Unknown or unverified settings are not proof of correctness. createJob/presets are the legacy fixed-preset path. Never retry an upload after an ambiguous network failure. getGcode returns at most 1 MiB; larger files use authenticated native HTTP. Jobs and configuration handles expire after 24 hours. Delete retained terminal jobs/unused handles to free capacity. These tools never print, move axes, or connect to a printer.",
+        "Use slice for nearly everything: give the STL (sourceUrl or stlBase64, millimeters), the printer as people name it, and optionally nozzle, process, filament, overrides and bed_type; it returns a short summary and file_url. To print the result on a Bambu printer, pass file_url to bambu-printers print_file with the printer's serial; check that printer_status shows the same nozzle size first. If a name is ambiguous the error lists exact choices: retry with one of them. sliceStatus re-reads a job. " +
+        "The lower-level tools remain for full control and return large raw records: for configurable slicing, use profiles and settings, then resolveConfiguration or createConfiguration with printer/process/filament/bed_type. Check ok and http_status on v2 tool results; detailed backend data, including validation failures, is preserved in data. Static configuration acceptance is not native validation. Use the immutable configurationId with createConfiguredJob; sourceUrl accepts public HTTPS STL up to 20 MiB and stlBase64 accepts up to 4 MiB decoded. STL units are millimeters. Keep data.id and poll getJob in later calls. Examine requested/resolved/exported values, native diagnostics, field comparisons and output checks; distinguish loaded settings from observed toolpath behavior, and never infer physical safety. Unknown or unverified settings are not proof of correctness. createJob/presets are the legacy fixed-preset path. Never retry an upload after an ambiguous network failure. getGcode returns at most 1 MiB; larger files use authenticated native HTTP. Jobs and configuration handles expire after 24 hours. Delete retained terminal jobs/unused handles to free capacity. These tools never print, move axes, or connect to a printer.",
     },
   ),
 });

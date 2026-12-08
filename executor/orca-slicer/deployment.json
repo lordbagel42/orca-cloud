@@ -6,6 +6,7 @@
   "sourceCommit": "173941e53a3f3f3ada41331196e3602d1ab19548",
   "sourceFiles": [
     "index.ts",
+    "sections.ts",
     "package.json"
   ],
   "nativeApi": "https://orca.bagelindustries.com",
