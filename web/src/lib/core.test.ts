@@ -34,6 +34,9 @@ import {
   sendSlicedPlateToBambuPrinter,
 } from "./bambuApi";
 import { exportPlateTo3MF } from "./threemf";
+import { parseBambuStatus } from "./devices/bambu";
+import { HostClient } from "./devices/http";
+import { parseMoonrakerStatus } from "./devices/moonraker";
 import type { Plate } from "../types";
 
 describe("geometry engine", () => {
@@ -500,6 +503,92 @@ describe("libvgcode volumetric vertex stream", () => {
         profileId: "1135130549",
         result: "success",
       });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("device drivers", () => {
+  it("maps a Bambu report to Studio's fan percent, paused stage, error code and supported options", () => {
+    const snap = parseBambuStatus(
+      {
+        print: {
+          gcode_state: "RUNNING",
+          stg_cur: 16,
+          cooling_fan_speed: "10",
+          big_fan1_speed: "15",
+          chamber_temper: 5,
+          print_error: 0x0300400c,
+          // auto recovery (bit 4) on; tangle supported (bit 19) and on (bit 20); sound unsupported (bit 18 off)
+          home_flag: (1 << 4) | (1 << 19) | (1 << 20) | (1 << 17),
+          subtask_name: "Bracket",
+          mc_percent: 40,
+          mc_remaining_time: 12,
+          lights_report: [{ node: "chamber_light", mode: "on" }],
+        },
+      },
+      "C11",
+      true,
+      null
+    );
+    expect(snap.state).toBe("paused");
+    expect(snap.stateText).toBe("Paused by the user");
+    expect(snap.fans.map((f) => [f.id, f.percent])).toEqual([["part", 60], ["aux", 100], ["chamber", null]]);
+    expect(snap.heaters.map((h) => h.id)).toEqual(["nozzle", "bed"]);
+    expect(snap.alerts[0]).toEqual({ message: "Print error 0300-400C", clearable: true });
+    expect(snap.options?.map((o) => [o.id, o.on])).toEqual([["auto_recovery", true], ["filament_tangle_detect", true]]);
+    expect(snap.lights).toEqual([{ id: "chamber", label: "Chamber light", on: true }]);
+    expect(snap.job?.remainingS).toBe(720);
+  });
+
+  it("maps Klipper objects to controls and estimates remaining time", () => {
+    const objects = ["extruder", "heater_bed", "heater_fan hotend", "fan_generic exhaust", "output_pin caselight"];
+    const snap = parseMoonrakerStatus(
+      {
+        webhooks: { state: "ready" },
+        print_stats: { state: "printing", filename: "a.gcode", print_duration: 100, info: { current_layer: 3, total_layer: 9 } },
+        virtual_sdcard: { progress: 0.25 },
+        extruder: { temperature: 200, target: 210 },
+        heater_bed: { temperature: 60, target: 60 },
+        "heater_fan hotend": { speed: 1 },
+        "fan_generic exhaust": { speed: 0.5 },
+        "output_pin caselight": { value: 0.4 },
+      },
+      objects,
+      null
+    );
+    expect(snap.state).toBe("printing");
+    expect(snap.job).toMatchObject({ progress: 25, remainingS: 300, layer: 3, totalLayers: 9 });
+    expect(snap.fans.map((f) => [f.label, f.percent, f.settable])).toEqual([["Hotend", 100, false], ["Exhaust", 50, true]]);
+    expect(snap.lights).toEqual([{ id: "output_pin caselight", label: "Caselight", on: true }]);
+
+    const down = parseMoonrakerStatus({ webhooks: { state: "shutdown", state_message: "MCU lost" }, print_stats: { state: "printing" } }, [], null);
+    expect(down.state).toBe("error");
+    expect(down.alerts[0].message).toBe("MCU lost");
+  });
+
+  it("answers a PrusaLink digest challenge relayed by the printer proxy", async () => {
+    const h = (s: string) => md5Hex(new TextEncoder().encode(s));
+    const auths: (string | null)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const auth = (init.headers as Record<string, string>).Authorization ?? null;
+        auths.push(auth);
+        if (!auth) {
+          return new Response("no", { status: 401, headers: { "X-WWW-Authenticate": 'Digest realm="Printer API", nonce="abc123", qop="auth"' } });
+        }
+        return new Response(JSON.stringify({ printer: { state: "IDLE" } }), { status: 200 });
+      })
+    );
+    try {
+      const client = new HostClient("http://10.0.0.5", true, { username: "maker", password: "secret" });
+      expect(await client.json("/api/v1/status?x=1")).toEqual({ printer: { state: "IDLE" } });
+      const f = Object.fromEntries([...auths[1]!.matchAll(/(\w+)="?([^",]*)"?/g)].map((m) => [m[1], m[2]]));
+      const expected = h(`${h("maker:Printer API:secret")}:abc123:${f.nc}:${f.cnonce}:auth:${h("GET:/api/v1/status?x=1")}`);
+      expect(f.uri).toBe("/api/v1/status?x=1");
+      expect(f.response).toBe(expected);
     } finally {
       vi.unstubAllGlobals();
     }

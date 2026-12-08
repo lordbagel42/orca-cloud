@@ -1,18 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import { Cloud, Download, Loader2, Printer, RefreshCw, Send, X } from "lucide-react";
 import type { BambuCloudAPI } from "../store/useBambuCloud";
+import type { DevicesAPI } from "../store/useDevices";
 import type { WorkspaceAPI } from "../store/useWorkspace";
 import { sendSlicedPlateToBambuPrinter } from "../lib/bambuApi";
+import { createLocalDriver } from "../lib/devices";
 
 interface Props {
   open: boolean;
   onClose: () => void;
   onOpenConnect: () => void;
   bambu: BambuCloudAPI;
+  devices: DevicesAPI;
   ws: WorkspaceAPI;
 }
 
-export function PrintPlateModal({ open, onClose, onOpenConnect, bambu, ws }: Props) {
+export function PrintPlateModal({ open, onClose, onOpenConnect, bambu, devices, ws }: Props) {
   const [targetSerial, setTargetSerial] = useState<string>(bambu.selectedPrinter?.serial || "");
   const [useAms, setUseAms] = useState(true);
   const [bedLeveling, setBedLeveling] = useState(true);
@@ -24,19 +27,30 @@ export function PrintPlateModal({ open, onClose, onOpenConnect, bambu, ws }: Pro
   const [sending, setSending] = useState(false);
   const [progressMsg, setProgressMsg] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [startAfterUpload, setStartAfterUpload] = useState(true);
+  const localDevices = devices.entries.filter((e) => e.local);
 
   useEffect(() => {
     if (!open) return;
     setSendError(null);
     setProgressMsg(null);
     const defaultSn = bambu.selectedPrinter?.serial || bambu.state.printers[0]?.serial || "";
-    setTargetSerial(defaultSn);
+    // Prefer the LAN printer open in the Device tab, or any LAN printer when Bambu is not connected.
+    const preferLocal = devices.selected?.local ? devices.selected.id : !bambu.isConnected ? localDevices[0]?.id : undefined;
+    setTargetSerial(preferLocal || defaultSn);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, bambu.selectedPrinter?.serial, bambu.state.printers]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !sending) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, bambu.selectedPrinter?.serial, bambu.state.printers, sending, onClose]);
+  }, [open, sending, onClose]);
+
+  const localTarget = localDevices.find((e) => e.id === targetSerial)?.local || null;
 
   const targetPrinter = useMemo(
     () => bambu.state.printers.find((p) => p.serial === targetSerial) || bambu.selectedPrinter,
@@ -64,13 +78,31 @@ export function PrintPlateModal({ open, onClose, onOpenConnect, bambu, ws }: Pro
   if (!open) return null;
 
   const canSend = Boolean(
-    bambu.isConnected &&
-      targetPrinter &&
+    (localTarget ? ws.parsedGcode : bambu.isConnected && targetPrinter) &&
       ws.currentJob?.status === "succeeded" &&
       !sending
   );
 
+  const handleSendLocal = async (target: NonNullable<typeof localTarget>) => {
+    setSending(true);
+    setSendError(null);
+    const base = (ws.activePlate.objects[0]?.name?.replace(/\.[^.]+$/, "") || ws.activePlate.name || "plate").slice(0, 60);
+    const fileName = `${base.replace(/[^a-zA-Z0-9_-]+/g, "_")}.gcode`;
+    setProgressMsg(`Uploading ${fileName} to ${target.name}…`);
+    try {
+      const driver = createLocalDriver(target, devices.viaProxy === true);
+      await driver.upload!(new Blob([ws.parsedGcode!.rawText], { type: "text/x.gcode" }), fileName, startAfterUpload);
+      ws.notify(`${startAfterUpload ? "Printing" : "Uploaded"} ${fileName} on ${target.name}`, "success");
+      onClose();
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
+  };
+
   const handleSend = async () => {
+    if (localTarget) return handleSendLocal(localTarget);
     if (!targetPrinter) return;
     setSending(true);
     setSendError(null);
@@ -133,7 +165,7 @@ export function PrintPlateModal({ open, onClose, onOpenConnect, bambu, ws }: Pro
         </div>
 
         <div className="modal-body" style={{ gap: 12 }}>
-          {!bambu.isConnected ? (
+          {!bambu.isConnected && localDevices.length === 0 ? (
             <div
               style={{
                 padding: 16,
@@ -174,7 +206,7 @@ export function PrintPlateModal({ open, onClose, onOpenConnect, bambu, ws }: Pro
               <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                   <span style={{ fontSize: 11.5, color: "var(--text-secondary)", fontWeight: 600 }}>Target Printer</span>
-                  {targetPrinter && (
+                  {targetPrinter && !localTarget && (
                     <button
                       className="btn btn-ghost btn-sm"
                       style={{ height: 22, fontSize: 11 }}
@@ -191,22 +223,40 @@ export function PrintPlateModal({ open, onClose, onOpenConnect, bambu, ws }: Pro
                   value={targetSerial}
                   onChange={(e) => {
                     setTargetSerial(e.target.value);
-                    bambu.selectPrinter(e.target.value);
+                    if (!e.target.value.startsWith("local:")) bambu.selectPrinter(e.target.value);
                   }}
                 >
-                  {bambu.state.printers.map((p) => (
-                    <option key={p.serial} value={p.serial}>
-                      {p.name} ({p.model}) — {p.online ? p.status || "Online" : "Offline"}
+                  {bambu.isConnected &&
+                    bambu.state.printers.map((p) => (
+                      <option key={p.serial} value={p.serial}>
+                        {p.name} ({p.model}) — {p.online ? p.status || "Online" : "Offline"}
+                      </option>
+                    ))}
+                  {localDevices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} — {d.subtitle}
                     </option>
                   ))}
                 </select>
-                {targetPrinter && !targetPrinter.online && (
+                {!localTarget && targetPrinter && !targetPrinter.online && (
                   <div style={{ fontSize: 11.5, color: "var(--warning)" }}>
                     This printer currently reports offline on Bambu Cloud.
                   </div>
                 )}
               </div>
 
+              {localTarget ? (
+                <div className="device-send-local">
+                  <span>
+                    Uploads the sliced G-code for <strong>{ws.printer.name}</strong>. Check that this profile matches {localTarget.name}.
+                  </span>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                    <input type="checkbox" checked={startAfterUpload} onChange={(e) => setStartAfterUpload(e.target.checked)} />
+                    Start printing after upload
+                  </label>
+                </div>
+              ) : (
+              <>
               {/* AMS Slot Mapping */}
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -319,6 +369,9 @@ export function PrintPlateModal({ open, onClose, onOpenConnect, bambu, ws }: Pro
                 </label>
               </div>
 
+              </>
+              )}
+
               {ws.sliceStale && (
                 <div style={{ fontSize: 11.5, color: "var(--warning)" }}>
                   Note: models or settings changed since the last slice. Re-slice first if you want the latest changes printed.
@@ -370,10 +423,10 @@ export function PrintPlateModal({ open, onClose, onOpenConnect, bambu, ws }: Pro
             <button className="btn" disabled={sending} onClick={onClose}>
               Cancel
             </button>
-            {bambu.isConnected && (
+            {(bambu.isConnected || localDevices.length > 0) && (
               <button className="btn btn-primary" disabled={!canSend} onClick={handleSend}>
                 {sending ? <Loader2 size={13} className="spin" /> : <Printer size={13} />}
-                {sending ? "Sending…" : "Send & Print"}
+                {sending ? "Sending…" : localTarget && !startAfterUpload ? "Upload" : "Send & Print"}
               </button>
             )}
           </div>

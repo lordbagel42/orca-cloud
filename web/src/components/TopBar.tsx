@@ -12,6 +12,7 @@ import {
   Menu,
   PanelLeft,
   Play,
+  Printer,
   Save,
   Send,
   Server,
@@ -159,7 +160,7 @@ export function TopBar({ ws, bambu, onOpenShortcuts, onOpenBambuCloud, onOpenPri
         </div>
       </div>
 
-      {/* Center OrcaSlicer Workspace Tabs — Prepare, Preview, Calibration (NO Device tab) */}
+      {/* Center OrcaSlicer Workspace Tabs — Prepare, Preview, Device, Calibration */}
       <nav className="workspace-tabs" aria-label="Workspace mode">
         <button
           className={`workspace-tab ${ws.tab === "prepare" ? "active" : ""}`}
@@ -175,6 +176,13 @@ export function TopBar({ ws, bambu, onOpenShortcuts, onOpenBambuCloud, onOpenPri
           <Layers size={13} />
           <span>Preview</span>
           {ws.parsedGcode && <span className={`tab-dot ${ws.sliceStale ? "stale" : ""}`} title={ws.sliceStale ? "Model or settings changed since last slice" : "Up to date"} />}
+        </button>
+        <button
+          className={`workspace-tab ${ws.tab === "device" ? "active" : ""}`}
+          onClick={() => ws.setTab("device")}
+        >
+          <Printer size={13} />
+          <span>Device</span>
         </button>
         <button
           className={`workspace-tab ${ws.tab === "calibration" ? "active" : ""}`}
@@ -309,7 +317,7 @@ export function TopBar({ ws, bambu, onOpenShortcuts, onOpenBambuCloud, onOpenPri
                   }}
                 >
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 7, color: "var(--accent-text)", fontWeight: 600 }}>
-                    <Send size={13} /> Print Plate (Bambu Cloud)…
+                    <Send size={13} /> Print Plate…
                   </span>
                 </button>
                 <div className="menu-sep" />
@@ -350,7 +358,7 @@ export function TopBar({ ws, bambu, onOpenShortcuts, onOpenBambuCloud, onOpenPri
           <button
             className="btn btn-primary topbar-slice-btn"
             onClick={onOpenPrintPlate}
-            title="Send sliced plate to a Bambu Cloud printer"
+            title="Send sliced plate to a printer"
           >
             <Send size={13} />
             <span>Print Plate</span>

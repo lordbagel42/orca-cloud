@@ -1,4 +1,4 @@
-export type WorkspaceTab = "prepare" | "preview" | "calibration";
+export type WorkspaceTab = "prepare" | "preview" | "calibration" | "device";
 
 export type SettingTabId =
   | "quality"

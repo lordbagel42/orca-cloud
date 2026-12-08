@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Box, FolderOpen } from "lucide-react";
 import { useWorkspace } from "./store/useWorkspace";
 import { useBambuCloud } from "./store/useBambuCloud";
+import { useDevices } from "./store/useDevices";
 import { TopBar } from "./components/TopBar";
 import { LeftSidebar } from "./components/LeftSidebar";
 import { PrepareToolbar } from "./components/PrepareToolbar";
@@ -9,6 +10,7 @@ import { Viewport3D } from "./components/Viewport3D";
 import { ToolInspector } from "./components/ToolInspector";
 import { PreviewOverlay } from "./components/PreviewOverlay";
 import { CalibrationView } from "./components/CalibrationView";
+import { DeviceView } from "./components/DeviceView";
 import { PlateBar } from "./components/PlateBar";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { BambuCloudModal } from "./components/BambuCloudModal";
@@ -17,6 +19,7 @@ import { PrintPlateModal } from "./components/PrintPlateModal";
 export function App() {
   const ws = useWorkspace();
   const bambu = useBambuCloud();
+  const devices = useDevices(bambu, ws.tab === "device");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [bambuOpen, setBambuOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
@@ -61,7 +64,7 @@ export function App() {
       />
 
       <main className="workspace-body">
-        {ws.sidebarOpen && ws.tab !== "calibration" && (
+        {ws.sidebarOpen && ws.tab !== "calibration" && ws.tab !== "device" && (
           <>
             <div
               className="mobile-backdrop"
@@ -72,7 +75,15 @@ export function App() {
           </>
         )}
 
-        {ws.tab === "calibration" ? (
+        {ws.tab === "device" ? (
+          <DeviceView
+            ws={ws}
+            bambu={bambu}
+            devices={devices}
+            onOpenBambuCloud={() => setBambuOpen(true)}
+            onOpenPrintPlate={() => setPrintOpen(true)}
+          />
+        ) : ws.tab === "calibration" ? (
           <CalibrationView ws={ws} />
         ) : (
           <div className="stage-wrap">
@@ -121,10 +132,11 @@ export function App() {
         onClose={() => setPrintOpen(false)}
         onOpenConnect={() => setBambuOpen(true)}
         bambu={bambu}
+        devices={devices}
         ws={ws}
       />
 
-      {ws.tab === "calibration" && ws.toast && (
+      {(ws.tab === "calibration" || ws.tab === "device") && ws.toast && (
         <div className={`toast toast-fixed ${ws.toast.kind}`} role="status" aria-live="polite">
           {ws.toast.message}
         </div>

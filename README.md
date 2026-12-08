@@ -1,6 +1,6 @@
 # Orca Cloud — Native OrcaSlicer Web UI & HTTP API
 
-Full-parity browser workspace (**Prepare**, **Preview**, and **Calibration** — no Device tab, no accounts) backed by the unmodified official **OrcaSlicer v2.5.0** engine behind a bounded Python HTTP API.
+Full-parity browser workspace (**Prepare**, **Preview**, **Device**, and **Calibration**, no accounts) backed by the unmodified official **OrcaSlicer v2.5.0** engine behind a bounded Python HTTP API.
 
 - Web UI (`web/`): React 19, TypeScript, Vite, Three.js, self-hosted Geist & Geist Mono, Cloudflare Worker reverse proxy (`web/worker/index.ts`), IndexedDB local autosave.
 - Native Engine API (`backend/`): Python 3 standard-library-only service (`backend/server.py`, `backend/configuration.py`, `backend/catalog.json.gz`) bundling all **72 vendors & 14,275 official OrcaSlicer 2.5.0 profiles**, STL & 3MF multi-object/multi-filament slicing, native mesh repair/auto-orient/inspect, and optional no-account mode (`AUTH_MODE=none`).
@@ -29,6 +29,15 @@ STATIC_DIR=web/dist DATA_DIR=/tmp/orca-data AUTH_MODE=none HTTP_BIND=0.0.0.0:808
 ```
 
 The engine is the unmodified official [OrcaSlicer v2.5.0 release](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.0). Its [source](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.5.0) and [AGPL-3.0 license](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.0/LICENSE.txt) remain upstream; this wrapper does not claim ownership of OrcaSlicer or its printer profiles.
+
+## Device tab
+
+The Device tab monitors and controls printers: camera, job progress and pause/resume/stop, temperatures, fans, lights, speed, jogging and homing, extrusion, a G-code console, the printer's file list, and sending the sliced plate.
+
+- **Bambu Lab** printers come from the Bambu Cloud account connected through bambu-api (`/bambu-api`), which adds AMS load/unload, speed modes, print options, calibration and HMS errors. Camera streams use bambu-api's MJPEG relay, so A1 and P1 cameras work; X1 and H2 cameras send H.264, which the tab cannot show yet.
+- **LAN printers** are Klipper (Moonraker), OctoPrint (Marlin and others), PrusaLink, and Duet/RepRapFirmware hosts, saved in the browser. The Web UI view embeds the host's own interface (Mainsail, Fluidd, OctoPrint) like the desktop app does.
+
+Browsers cannot call plain-HTTP LAN printers from an HTTPS page, so LAN printers need Orca Cloud running on the printers' network: `pnpm web:dev` and `vite preview` relay requests through `/printer-proxy/<host>/<path>`. The deployed Worker has no LAN relay; there, the browser calls the printer directly, which only works for HTTPS hosts that allow the site's origin.
 
 ## Slice a model
 

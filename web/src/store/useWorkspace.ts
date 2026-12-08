@@ -1290,7 +1290,7 @@ export function useWorkspace() {
       const k = key.toLowerCase();
 
       // OrcaSlicer desktop Tab: toggle Prepare <-> Preview (auto-slices if unsliced/stale with models loaded)
-      if (key === "Tab" && !mod && !e.altKey) {
+      if (key === "Tab" && !mod && !e.altKey && tab !== "device") {
         e.preventDefault();
         if (tab === "preview") {
           setTab("prepare");
@@ -1351,7 +1351,7 @@ export function useWorkspace() {
       if (mod || e.altKey) return;
 
       // OrcaSlicer desktop camera view number keys (0=Iso, 1=Top, 2=Bottom, 3=Front, 4=Back, 5=Left, 6=Right)
-      if (tab !== "calibration") {
+      if (tab !== "calibration" && tab !== "device") {
         if (key === "0") { emitCamera("iso"); return; }
         if (key === "1") { emitCamera("top"); return; }
         if (key === "2") { emitCamera("bottom"); return; }

@@ -3,7 +3,8 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { createRequire } from "node:module";
 import type { ServerResponse } from "node:http";
-import { defineConfig, type Plugin } from "vite";
+import { Readable } from "node:stream";
+import { defineConfig, type Connect, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
 const backendTarget = process.env.ORCA_BACKEND_URL || "http://127.0.0.1:8080";
@@ -308,8 +309,95 @@ function orcaBundledDevPlugin(): Plugin {
   };
 }
 
+/**
+ * LAN printer relay for the Device tab: `/printer-proxy/<encoded host>/<path>`
+ * forwards to a Klipper/OctoPrint/PrusaLink/Duet host. It only exists on the
+ * local dev and preview servers, which run on the same network as the printers.
+ */
+function printerProxyPlugin(): Plugin {
+  const prefix = "/printer-proxy/";
+  const dropRequest = new Set(["host", "connection", "origin", "referer", "cookie", "accept-encoding", "content-length", "transfer-encoding"]);
+  const dropResponse = new Set(["content-encoding", "content-length", "transfer-encoding", "connection", "set-cookie", "keep-alive"]);
+
+  const handler: Connect.NextHandleFunction = (req, res, next) => {
+    const raw = req.url || "";
+    if (!raw.startsWith(prefix)) return next();
+    const rest = raw.slice(prefix.length);
+    if (rest === "" || rest.startsWith("?")) {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ printerProxy: true }));
+      return;
+    }
+    const slash = rest.indexOf("/");
+    let target: URL;
+    try {
+      target = new URL(decodeURIComponent(slash < 0 ? rest : rest.slice(0, slash)));
+    } catch {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: "Invalid printer host" }));
+      return;
+    }
+    if (target.protocol !== "http:" && target.protocol !== "https:") {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: "Printer host must be http or https" }));
+      return;
+    }
+    const upstreamUrl = `${target.origin}${target.pathname.replace(/\/+$/, "")}${slash < 0 ? "/" : rest.slice(slash)}`;
+
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", async () => {
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (v === undefined || dropRequest.has(k)) continue;
+        headers.set(k, Array.isArray(v) ? v.join(", ") : v);
+      }
+      const abort = new AbortController();
+      res.on("close", () => abort.abort());
+      try {
+        const method = req.method || "GET";
+        const upstream = await fetch(upstreamUrl, {
+          method,
+          headers,
+          body: method === "GET" || method === "HEAD" ? undefined : Buffer.concat(chunks),
+          redirect: "manual",
+          signal: abort.signal,
+        });
+        res.statusCode = upstream.status;
+        upstream.headers.forEach((v, k) => {
+          if (dropResponse.has(k)) return;
+          // Keep the browser from showing its own login prompt; the Device tab answers digest challenges itself.
+          res.setHeader(k === "www-authenticate" ? "x-www-authenticate" : k, v);
+        });
+        res.setHeader("Cache-Control", "no-store");
+        if (!upstream.body) {
+          res.end();
+          return;
+        }
+        Readable.fromWeb(upstream.body as import("node:stream/web").ReadableStream).pipe(res);
+      } catch (err) {
+        if (abort.signal.aborted) return;
+        res.statusCode = 502;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ error: `Printer unreachable: ${err instanceof Error ? (err.cause as Error)?.message || err.message : String(err)}` }));
+      }
+    });
+  };
+
+  return {
+    name: "orca-printer-proxy",
+    configureServer(server) {
+      server.middlewares.use(handler);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(handler);
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
+    printerProxyPlugin(),
     ...(!process.env.VITEST && process.env.ORCA_UNBUNDLED_DEV !== "1" ? [orcaBundledDevPlugin()] : []),
     react(),
   ],

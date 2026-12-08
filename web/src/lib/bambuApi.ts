@@ -117,7 +117,7 @@ function normalizeBase(apiBase: string): string {
   return b || DEFAULT_BAMBU_API_BASE;
 }
 
-async function bambuFetchJson<T>(
+export async function bambuFetchJson<T>(
   apiBase: string,
   path: string,
   opts: { method?: string; credential?: string; body?: unknown; headers?: Record<string, string> } = {}
