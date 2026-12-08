@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -35,6 +35,37 @@ export function PreviewOverlay({ ws }: { ws: WorkspaceAPI }) {
   const gcode = ws.parsedGcode;
   const maxLayer = gcode ? Math.max(0, gcode.layers.length - 1) : 0;
   const activeLayer = gcode?.layers[ws.layerTop];
+
+  // Wheel over the layer rail steps layers like the arrow keys: one per notch, ten with Shift.
+  // React's onWheel is passive, so the listener is attached by hand to be able to preventDefault.
+  const railRef = useRef<HTMLDivElement>(null);
+  const wheelState = useRef({ ws, gcode, acc: 0 });
+  wheelState.current.ws = ws;
+  wheelState.current.gcode = gcode;
+  useEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const onWheel = (e: WheelEvent) => {
+      const { ws: w, gcode: g } = wheelState.current;
+      if (!g) return;
+      e.preventDefault();
+      // Chrome turns Shift+wheel into horizontal scroll; line-mode deltas come from Firefox mice.
+      const delta = (e.deltaY || e.deltaX) * (e.deltaMode === 1 ? 40 : 1);
+      const state = wheelState.current;
+      if (Math.sign(delta) !== Math.sign(state.acc)) state.acc = 0;
+      state.acc += delta;
+      if (Math.abs(state.acc) < 50) return;
+      const step = (state.acc < 0 ? 1 : -1) * (e.shiftKey ? 10 : 1);
+      state.acc = 0;
+      w.setLayerTop((top) => {
+        const next = Math.max(w.layerBottom, Math.min(g.layers.length - 1, top + step));
+        w.setMoveIndex(g.layers[next]?.endSegment ?? g.segmentCount);
+        return next;
+      });
+    };
+    rail.addEventListener("wheel", onWheel, { passive: false });
+    return () => rail.removeEventListener("wheel", onWheel);
+  }, [gcode]);
 
   const gcodeSnippet = useMemo(() => {
     if (!gcode || inspectorOpen !== "gcode") return [];
@@ -325,7 +356,7 @@ export function PreviewOverlay({ ws }: { ws: WorkspaceAPI }) {
       </aside>
 
       {/* VERTICAL LAYER SLIDER (RIGHT EDGE) */}
-      <div className="layer-slider-rail" aria-label="Layer slider">
+      <div ref={railRef} className="layer-slider-rail" aria-label="Layer slider">
         <button
           className="icon-btn icon-btn-sm"
           title="Step up one layer (↑)"

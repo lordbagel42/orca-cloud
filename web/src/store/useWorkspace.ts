@@ -1153,7 +1153,7 @@ export function useWorkspace() {
         }
         const meshIds = await Promise.all(visible.map((o) => ensureGeometryStaged(o.geometry)));
         if (meshIds.every((id): id is string => Boolean(id))) {
-          setSliceStatusText("Starting native OrcaSlicer...");
+          setSliceStatusText("Submitting slice job...");
           job = await submitStagedSliceJob(
             cfg.id,
             visible.map((o, idx) => ({
