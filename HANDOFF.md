@@ -4,11 +4,11 @@ State as of 2026-11-29. Source thread: https://ampcode.com/threads/T-01a20cfc-f1
 
 ## What is live
 
-- **Web UI**: https://orca.bagelindustries.com, served by the Cloudflare Worker `orca-cloud-web` (`web/worker/index.ts`, `web/wrangler.jsonc`). The last Worker deploy was version `5b9b6fd5-8298-4f90-a7a8-aa4268b5bac0`, built from `55d2c6b`. Worker observability (logs) is enabled.
+- **Web UI**: https://orca.bagelindustries.com, served by the Cloudflare Worker `orca-cloud-web` (`web/worker/index.ts`, `web/wrangler.jsonc`). Worker observability (logs) is enabled.
 - **Slicing backend**: the native OrcaSlicer 2.5.0 API (`backend/`). The Worker proxies it at `/api/*` and serves `/v1/*`, `/v2/*`, `/healthz` and `/openapi.json` directly.
 - **Bambu Cloud proxy**: the Worker forwards `/bambu-api/*` to `https://bambuapi.raygen.dev` (bambu-api from `lordbagel42/bambu-rea`) and `PUT /bambu-upload` to Bambu's presigned S3 URLs. Bambu credentials and printers live only in the browser's `localStorage`; there are no Orca Cloud accounts.
 
-Deploy the Worker from `web/`:
+Every push to `main` deploys the Worker through Cloudflare Workers Builds (trigger "Deploy production (main)" on `orca-cloud-web`): it runs `pnpm install --frozen-lockfile && pnpm run build` and `npx wrangler deploy` in `web/`, with `PNPM_VERSION=12.0.0`. Build logs are in the Worker's Deployments tab in the Cloudflare dashboard. To deploy by hand from `web/`:
 
 ```sh
 pnpm web:build
