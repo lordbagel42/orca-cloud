@@ -850,6 +850,63 @@ button:disabled {
   z-index: 60;
 }
 
+.spacemouse-popover.sm-settings {
+  width: 286px;
+  max-height: min(560px, calc(100vh - 140px));
+  overflow-y: auto;
+  gap: 6px;
+}
+
+.sm-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.sm-group-label {
+  margin-top: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.sm-slider {
+  display: grid;
+  grid-template-columns: 98px 1fr 34px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.sm-slider input {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.sm-slider .mono {
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.sm-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.sm-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
 /* Empty Stage Dropzone Callout (sits cleanly beneath the Prepare toolbar, never colliding with bottom Camera HUD) */
 .empty-stage-hint {
   position: absolute;

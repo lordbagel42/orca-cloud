@@ -12,7 +12,16 @@ import {
 import { parseGcode } from "./gcode";
 import { generateCalibrationModel } from "./calibration";
 import { buildVGCodeVertexStream } from "./vgcodeRenderer";
-import { applyDeadzoneCurve, parseSpaceMouseReport } from "./spacemouse";
+import * as THREE from "three";
+import {
+  actionForV3dk,
+  applyOrcaMotion,
+  buttonToV3dk,
+  DEFAULT_SPACEMOUSE_PARAMS,
+  parseGamepadIds,
+  parseSpaceMouseReport,
+  toMotionEvent,
+} from "./spacemouse";
 import { hexToSrgbRgb } from "./orcaShaders";
 import {
   ensureBambuPrinterModelId,
@@ -229,53 +238,71 @@ describe("libvgcode volumetric vertex stream", () => {
     expect(stream.positions[travelStartVert * 4 + 2]).toBeCloseTo(0.2, 4);
   });
 
-  it("parses classic 6-byte and combined 12-byte 3Dconnexion SpaceMouse HID packets", () => {
-    // Classic 6-byte translation packet (reportId 1)
-    const transBuf = new ArrayBuffer(6);
-    const transView = new DataView(transBuf);
-    transView.setInt16(0, 175, true);
-    transView.setInt16(2, -350, true);
-    transView.setInt16(4, 0, true);
-    const tParsed = parseSpaceMouseReport(1, transView);
-    expect(tParsed.translation?.[0]).toBeCloseTo(0.5, 4);
-    expect(tParsed.translation?.[1]).toBeCloseTo(-1.0, 4);
-    expect(tParsed.translation?.[2]).toBeCloseTo(0.0, 4);
-    expect(tParsed.rotation).toBeUndefined();
+  it("parses 3Dconnexion HID reports by device format and maps buttons to 3Dconnexion keys", () => {
+    const view = (...int16s: number[]) => {
+      const dv = new DataView(new ArrayBuffer(int16s.length * 2));
+      int16s.forEach((v, i) => dv.setInt16(i * 2, v, true));
+      return dv;
+    };
+    // Windows pads every report to the longest one: a split-format device must not read rotation from report 1.
+    expect(parseSpaceMouseReport(1, view(175, -350, 0, 99, 99, 99), false)).toEqual({ translation: [175, -350, 0] });
+    expect(parseSpaceMouseReport(1, view(350, 0, -175, 175, 0, -350), true)).toEqual({
+      translation: [350, 0, -175],
+      rotation: [175, 0, -350],
+    });
+    expect(parseSpaceMouseReport(2, view(-175, 70, 350), false)).toEqual({ rotation: [-175, 70, 350] });
 
-    // Classic 6-byte rotation packet (reportId 2)
-    const rotBuf = new ArrayBuffer(6);
-    const rotView = new DataView(rotBuf);
-    rotView.setInt16(0, -175, true);
-    rotView.setInt16(2, 70, true);
-    rotView.setInt16(4, 350, true);
-    const rParsed = parseSpaceMouseReport(2, rotView);
-    expect(rParsed.rotation?.[0]).toBeCloseTo(-0.5, 4);
-    expect(rParsed.rotation?.[1]).toBeCloseTo(0.2, 4);
-    expect(rParsed.rotation?.[2]).toBeCloseTo(1.0, 4);
+    // Report 3: bit n is button n + 1, across bytes (SpaceMouse Pro Esc is bit 22 = V3DK 23).
+    const mask = new DataView(new ArrayBuffer(4));
+    mask.setUint32(0, (1 << 1) | (1 << 22), true);
+    expect(parseSpaceMouseReport(3, mask, false).buttons).toEqual({ report: 3, held: [2, 23] });
+    // Report 0x1C: 16-bit numbers of held buttons, zero-padded (Enterprise Tab = 175).
+    expect(parseSpaceMouseReport(0x1c, view(175, 0, 0), true).buttons).toEqual({ report: 0x1c, held: [175] });
 
-    // Modern 12-byte combined 6-DOF packet (Universal Receiver / Wireless BT / Enterprise)
-    const comboBuf = new ArrayBuffer(12);
-    const comboView = new DataView(comboBuf);
-    comboView.setInt16(0, 350, true);
-    comboView.setInt16(2, 0, true);
-    comboView.setInt16(4, -175, true);
-    comboView.setInt16(6, 175, true);
-    comboView.setInt16(8, 0, true);
-    comboView.setInt16(10, -350, true);
-    const cParsed = parseSpaceMouseReport(1, comboView);
-    expect(cParsed.translation).toEqual([1, 0, -0.5]);
-    expect(cParsed.rotation).toEqual([0.5, 0, -1]);
+    expect(actionForV3dk(buttonToV3dk(0x256f, 0xc635, 2))).toEqual({ type: "view", view: "fit" });
+    expect(actionForV3dk(buttonToV3dk(0x256f, 0xc62b, 23))).toEqual({ type: "key", key: "Escape" });
+    // SpaceExplorer predates V3DK numbering: its button 11 is Fit and button 3 is Top.
+    expect(actionForV3dk(buttonToV3dk(0x046d, 0xc627, 11))).toEqual({ type: "view", view: "fit" });
+    expect(actionForV3dk(buttonToV3dk(0x046d, 0xc627, 3))).toEqual({ type: "view", view: "top" });
+    expect(parseGamepadIds("SpaceMouse Compact (Vendor: 256f Product: c635)")).toEqual({ vendorId: 0x256f, productId: 0xc635 });
+    expect(parseGamepadIds("256f-c635-SpaceMouse Compact")).toEqual({ vendorId: 0x256f, productId: 0xc635 });
+  });
 
-    // Button bitmask packet (reportId 3)
-    const btnBuf = new ArrayBuffer(2);
-    new DataView(btnBuf).setUint16(0, 0b10, true);
-    expect(parseSpaceMouseReport(3, new DataView(btnBuf)).buttons).toBe(2);
+  it("moves the camera with OrcaSlicer's 3D mouse math", () => {
+    const front = () => {
+      const camera = new THREE.PerspectiveCamera(42, 1, 0.5, 4000);
+      camera.up.set(0, 0, 1);
+      camera.position.set(0, -100, 0);
+      camera.lookAt(0, 0, 0);
+      return camera;
+    };
+    const limits = { fitDistance: 100, minDistance: 20, maxDistance: 1600 };
+    const params = { ...DEFAULT_SPACEMOUSE_PARAMS };
 
-    // Deadzone suppresses noise and preserves full-deflection polarity
-    expect(applyDeadzoneCurve(0.03)).toBe(0);
-    expect(applyDeadzoneCurve(-0.04)).toBe(0);
-    expect(applyDeadzoneCurve(1)).toBeCloseTo(1, 5);
-    expect(applyDeadzoneCurve(-1)).toBeCloseTo(-1, 5);
+    // Orca negates raw X; a cap pushed left (X = -350) pans the target right by
+    // min_zoom/zoom (100 / (5 × 100) = 0.2) × 2.5 mm, and the deadzone drops the noisy axis.
+    const pan = toMotionEvent("translation", [-350, 0, 3], 0.01)!;
+    expect(pan.v).toEqual([1, 0, 0]);
+    let camera = front();
+    let target = new THREE.Vector3();
+    applyOrcaMotion([pan], camera, target, params, limits);
+    expect(target.x).toBeCloseTo(0.5, 6);
+    expect(camera.position.x).toBeCloseTo(0.5, 6);
+
+    // Pulling the cap toward you (Y = +350) zooms in: zoom / (1 - 0.1 × 0.1), so distance × 0.99.
+    camera = front();
+    target = new THREE.Vector3();
+    applyOrcaMotion([toMotionEvent("translation", [0, 350, 0], 0)!], camera, target, params, limits);
+    expect(camera.position.distanceTo(target)).toBeCloseTo(99, 6);
+
+    // A full twist (RZ = 350) is 1° about the view's vertical axis: the camera orbits toward +X.
+    camera = front();
+    target = new THREE.Vector3();
+    applyOrcaMotion([toMotionEvent("rotation", [0, 0, 350], 0)!], camera, target, params, limits);
+    const a = THREE.MathUtils.degToRad(1);
+    expect(camera.position.x).toBeCloseTo(100 * Math.sin(a), 5);
+    expect(camera.position.y).toBeCloseTo(-100 * Math.cos(a), 5);
+    expect(camera.position.z).toBeCloseTo(0, 5);
   });
 
   it("auto-smooths curved mesh normals while preserving crisp 90-degree creases and sRGB vertex colors", () => {

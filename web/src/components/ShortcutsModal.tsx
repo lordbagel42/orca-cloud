@@ -15,6 +15,7 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> 
       ["Ctrl + I", "Import STL / OBJ / 3MF"],
       ["Ctrl + G", "Export sliced G-code"],
       ["Ctrl + B", "Toggle settings sidebar"],
+      ["Ctrl + M", "3Dconnexion 3D mouse settings"],
       ["?", "Open keyboard shortcuts"],
     ],
   },

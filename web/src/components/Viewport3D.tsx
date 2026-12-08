@@ -24,13 +24,57 @@ import {
   type OrcaViewportRenderConfig,
 } from "../lib/orcaShaders";
 import {
-  applySpaceMouseToCamera,
-  loadSpaceMousePrefs,
-  saveSpaceMousePrefs,
-  SpaceMouseController,
-  type SpaceMousePrefs,
+  actionForV3dk,
+  applyOrcaMotion,
+  DEFAULT_SPACEMOUSE_PARAMS,
+  dominantAxisOnly,
+  loadSpaceMouseParams,
+  saveSpaceMouseParams,
+  SPACEMOUSE_PARAM_LIMITS,
+  SpaceMouseInput,
+  type SpaceMouseAction,
+  type SpaceMouseParams,
   type SpaceMouseStatus,
 } from "../lib/spacemouse";
+import { canConnectWithoutPrompt, NavlibClient, type NavlibCommand, type NavlibState } from "../lib/navlib";
+
+/** Orca commands offered to the 3Dconnexion driver, so users can put them on device buttons. Each runs its shortcut. */
+const DRIVER_COMMANDS: Array<NavlibCommand & { key: string; ctrl?: boolean; shift?: boolean }> = [
+  { id: "slice", label: "Slice plate", description: "Slice the active plate", key: "r", ctrl: true },
+  { id: "toggle_preview", label: "Prepare / Preview", description: "Switch between Prepare and Preview", key: "Tab" },
+  { id: "view_iso", label: "Isometric view", description: "Camera: isometric", key: "0" },
+  { id: "view_fit", label: "Fit view", description: "Fit the print or build plate", key: "F", shift: true },
+  { id: "arrange", label: "Arrange", description: "Auto-arrange the plate", key: "a" },
+  { id: "orient", label: "Auto-orient", description: "Auto-orient the selected object", key: "o" },
+  { id: "move", label: "Move tool", description: "Move gizmo", key: "m" },
+  { id: "rotate", label: "Rotate tool", description: "Rotate gizmo", key: "r" },
+  { id: "scale", label: "Scale tool", description: "Scale gizmo", key: "s" },
+  { id: "lay_on_face", label: "Lay on face", description: "Lay the selected object on a face", key: "f" },
+  { id: "cut", label: "Cut", description: "Cut plane tool", key: "c" },
+  { id: "measure", label: "Measure", description: "Measure tool", key: "u" },
+  { id: "clone", label: "Clone", description: "Clone the selected object", key: "k", ctrl: true },
+  { id: "delete", label: "Delete", description: "Delete the selected object", key: "Delete" },
+  { id: "delete_all", label: "Delete all", description: "Clear the plate", key: "Delete", shift: true },
+  { id: "undo", label: "Undo", description: "Undo", key: "z", ctrl: true },
+  { id: "redo", label: "Redo", description: "Redo", key: "z", ctrl: true, shift: true },
+  { id: "import", label: "Import", description: "Import STL / OBJ / 3MF", key: "i", ctrl: true },
+  { id: "export_gcode", label: "Export G-code", description: "Export sliced G-code", key: "g", ctrl: true },
+  { id: "wireframe", label: "Wireframe", description: "Toggle wireframe", key: "w" },
+  { id: "sidebar", label: "Sidebar", description: "Toggle the settings sidebar", key: "b", ctrl: true },
+  { id: "play", label: "Play / Pause", description: "Play the toolpath simulation (Preview)", key: " " },
+  { id: "layer_up", label: "Layer up", description: "Step one layer up (Preview)", key: "ArrowUp" },
+  { id: "layer_down", label: "Layer down", description: "Step one layer down (Preview)", key: "ArrowDown" },
+  { id: "escape", label: "Escape", description: "Back to Select / close menu", key: "Escape" },
+];
+
+/** Run an app shortcut as if typed; the workspace listens for keys on window. */
+function pressShortcut(key: string, mods: { ctrl?: boolean; shift?: boolean } = {}) {
+  window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: mods.ctrl, shiftKey: mods.shift, bubbles: true }));
+}
+
+/** Navlib's frame is x right, y up, z toward the viewer; Orca's world is Z-up with +Y into the screen in Front view. */
+const NAVLIB_COORDINATE_SYSTEM = [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+const NAVLIB_FRONT_VIEW = [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1];
 
 function createBedTexture(
   width: number,
@@ -298,19 +342,31 @@ export function Viewport3D({
   const [dragOver, setDragOver] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [submenu, setSubmenu] = useState<SubmenuState | null>(null);
-  const [smStatus, setSmStatus] = useState<SpaceMouseStatus>({
+  const [deviceStatus, setDeviceStatus] = useState<SpaceMouseStatus>({
     connected: false,
     source: null,
     deviceName: null,
     webHidSupported: typeof navigator !== "undefined" && "hid" in navigator,
   });
-  const [smPrefs, setSmPrefs] = useState<SpaceMousePrefs>(() => loadSpaceMousePrefs());
+  const [driverState, setDriverState] = useState<NavlibState>("off");
+  // With the driver running, it navigates; direct device input is ignored so motion is not applied twice.
+  const smStatus: SpaceMouseStatus =
+    driverState === "connected"
+      ? { connected: true, source: "driver", deviceName: "3Dconnexion driver (3DxWare)", webHidSupported: deviceStatus.webHidSupported }
+      : deviceStatus;
+  const [smParams, setSmParams] = useState<SpaceMouseParams>(DEFAULT_SPACEMOUSE_PARAMS);
+  const [smModes, setSmModes] = useState({ rotation: false, panzoom: false, dominant: false });
   const [smPopoverOpen, setSmPopoverOpen] = useState(false);
   const [renderCfg, setRenderCfg] = useState<OrcaViewportRenderConfig>(() => loadViewportRenderConfig());
   const [renderPopOpen, setRenderPopOpen] = useState(false);
-  const smControllerRef = useRef<SpaceMouseController | null>(null);
-  const smPrefsRef = useRef<SpaceMousePrefs>(smPrefs);
-  smPrefsRef.current = smPrefs;
+  const smInputRef = useRef<SpaceMouseInput | null>(null);
+  const navlibRef = useRef<NavlibClient | null>(null);
+  const smParamsRef = useRef<SpaceMouseParams>(smParams);
+  smParamsRef.current = smParams;
+  const smModesRef = useRef(smModes);
+  smModesRef.current = smModes;
+  // Orca's free camera: the 3D mouse may roll the view; the next regular mouse orbit or a view preset levels it.
+  const freeCameraRef = useRef(false);
   const renderCfgRef = useRef<OrcaViewportRenderConfig>(renderCfg);
   renderCfgRef.current = renderCfg;
   const smPopRef = useRef<HTMLDivElement>(null);
@@ -522,6 +578,21 @@ export function Viewport3D({
     };
 
     let downXY = { x: 0, y: 0 };
+    // Orca levels a 3D-mouse (free) view only when the regular mouse actually orbits or pans, not on a click.
+    let freeReleasePending = false;
+    const releaseFreeCamera = () => {
+      freeReleasePending = false;
+      if (!freeCameraRef.current) return;
+      freeCameraRef.current = false;
+      // Drop motion OrbitControls accumulated while it was paused so the view does not lurch.
+      const internal = controls as unknown as { _sphericalDelta: THREE.Spherical; _panOffset: THREE.Vector3; _scale: number };
+      internal._sphericalDelta.set(0, 0, 0);
+      internal._panOffset.set(0, 0, 0);
+      internal._scale = 1;
+    };
+    controls.addEventListener("start", () => {
+      if (freeCameraRef.current) freeReleasePending = true;
+    });
     let rightDownXY = { x: 0, y: 0 };
     let rightMaxMoved = 0;
     let rightPressActive = false;
@@ -560,6 +631,7 @@ export function Viewport3D({
     };
 
     const onWheel = () => {
+      if (freeReleasePending) releaseFreeCamera();
       lastWheelAt = Date.now();
       clearLongPress();
     };
@@ -629,6 +701,7 @@ export function Viewport3D({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (freeReleasePending && e.buttons && Math.hypot(e.clientX - downXY.x, e.clientY - downXY.y) > 4) releaseFreeCamera();
       if (rightPressActive) {
         const d = Math.hypot(e.clientX - rightDownXY.x, e.clientY - rightDownXY.y);
         if (d > rightMaxMoved) rightMaxMoved = d;
@@ -658,6 +731,7 @@ export function Viewport3D({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      freeReleasePending = false;
       const wasMultiTouch = hadMultiTouch || activeTouchPointers.size > 1;
       if (e.pointerType === "touch") {
         activeTouchPointers.delete(e.pointerId);
@@ -777,20 +851,251 @@ export function Viewport3D({
     window.addEventListener("pointercancel", onPointerCancel);
     renderer.domElement.addEventListener("contextmenu", onContextMenu);
 
-    // 6-DOF 3Dconnexion SpaceMouse controller (WebHID + automatic Gamepad API fallback)
-    const spaceMouse = new SpaceMouseController();
-    smControllerRef.current = spaceMouse;
-    setSmStatus(spaceMouse.getStatus());
+    // 3Dconnexion 3D mouse. The 3DxWare driver navigates when it runs (macOS / Windows); otherwise the device is
+    // read directly (WebHID or Gamepad API) and moved with OrcaSlicer's own 3D mouse camera math.
+    const spaceMouse = new SpaceMouseInput();
+    spaceMouse.params = smParamsRef.current;
+    smInputRef.current = spaceMouse;
+    setDeviceStatus(spaceMouse.getStatus());
     const unsubSmStatus = spaceMouse.onStatusChange((st) => {
-      setSmStatus(st);
-      if (st.connected && st.deviceName) {
-        wsRef.current.notify(`Connected ${st.deviceName} (${st.source === "webhid" ? "WebHID" : "Gamepad"})`, "success");
+      setDeviceStatus(st);
+      if (st.connected && st.deviceName && navlibRef.current?.state !== "connected") {
+        wsRef.current.notify(`3D mouse connected: ${st.deviceName}`, "success");
       }
     });
-    const unsubSmBtn = spaceMouse.onButtonPress((btnIdx) => {
-      // Standard 3Dconnexion 2-button layout: Button 0 = Fit view, Button 1 = Isometric reset
-      window.dispatchEvent(new CustomEvent("orca-camera-preset", { detail: btnIdx === 0 ? "fit" : "iso" }));
+
+    const savedViews: Array<{ position: THREE.Vector3; quaternion: THREE.Quaternion; target: THREE.Vector3 } | undefined> = [];
+    const runSpaceMouseAction = (action: SpaceMouseAction, heldMs = 0) => {
+      switch (action.type) {
+        case "view":
+          window.dispatchEvent(new CustomEvent("orca-camera-preset", { detail: action.view }));
+          break;
+        case "roll":
+          // Turning the camera counterclockwise about its view axis turns the model clockwise on screen.
+          camera.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), THREE.MathUtils.degToRad(action.degrees)));
+          camera.updateMatrixWorld();
+          freeCameraRef.current = true;
+          break;
+        case "key":
+          pressShortcut(action.key);
+          break;
+        case "menu":
+          setRenderPopOpen(false);
+          setSmPopoverOpen((v) => !v);
+          break;
+        case "toggle":
+          setSmModes((m) => ({ ...m, [action.mode]: !m[action.mode] }));
+          break;
+        case "speed":
+          setSmParams((p) => {
+            const [, maxT] = SPACEMOUSE_PARAM_LIMITS.translationSpeed;
+            const [, maxR] = SPACEMOUSE_PARAM_LIMITS.rotationSpeed;
+            return {
+              ...p,
+              translationSpeed: Math.max(0.1, Math.min(maxT, p.translationSpeed * action.factor)),
+              rotationSpeed: Math.max(0.1, Math.min(maxR, p.rotationSpeed * action.factor)),
+            };
+          });
+          break;
+        case "savedView": {
+          // Like 3DxWare's View keys: hold to save the current view, press to return to it.
+          const saved = savedViews[action.slot];
+          if (heldMs >= 700 || !saved) {
+            savedViews[action.slot] = { position: camera.position.clone(), quaternion: camera.quaternion.clone(), target: controls.target.clone() };
+            wsRef.current.notify(`Saved view ${action.slot + 1}`, "info");
+          } else {
+            camera.position.copy(saved.position);
+            camera.quaternion.copy(saved.quaternion);
+            controls.target.copy(saved.target);
+            camera.updateMatrixWorld();
+            freeCameraRef.current = true;
+          }
+          break;
+        }
+      }
+    };
+    const unsubSmBtn = spaceMouse.onButton((ev) => {
+      const action = actionForV3dk(ev.code);
+      if (!action || navlibRef.current?.state === "connected") return;
+      if (action.type === "savedView") {
+        if (!ev.pressed) runSpaceMouseAction(action, ev.heldMs);
+      } else if (ev.pressed) runSpaceMouseAction(action);
     });
+
+    // Distance at which the bed and objects just fit the view (Orca's zoom-to-scene-box).
+    const sceneBox = new THREE.Box3();
+    const sceneSize = new THREE.Vector3();
+    const sceneFitDistance = () => {
+      const [bw, bd, bh] = wsRef.current.buildVolume;
+      sceneBox.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(bw, bd, bh || 0));
+      sceneBox.union(new THREE.Box3().setFromObject(modelsGroup));
+      const radius = Math.max(10, sceneBox.getSize(sceneSize).length() / 2);
+      const vFov = THREE.MathUtils.degToRad(camera.fov);
+      const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
+      return radius / Math.sin(Math.min(vFov, hFov) / 2);
+    };
+    const contentBounds = (): number[] => {
+      const curWs = wsRef.current;
+      if (curWs.tab === "preview" && curWs.parsedGcode) return [...curWs.parsedGcode.bounds.min, ...curWs.parsedGcode.bounds.max];
+      const box = new THREE.Box3().setFromObject(modelsGroup);
+      if (!box.isEmpty()) return [...box.min.toArray(), ...box.max.toArray()];
+      const [bw, bd, bh] = curWs.buildVolume;
+      return [0, 0, 0, bw, bd, bh || 0];
+    };
+
+    // The 3Dconnexion driver reads the scene and camera through this model and writes the camera back.
+    const pointerNdc = new THREE.Vector2();
+    const onCanvasPointerMove = (e: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointerNdc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    };
+    renderer.domElement.addEventListener("pointermove", onCanvasPointerMove);
+    const hitRay = { origin: new THREE.Vector3(), direction: new THREE.Vector3(0, 0, -1), aperture: 1, selectionOnly: false };
+    let pivot: THREE.Vector3 | null = null;
+    let driverMoving = false;
+    let lastFrameTime = 0;
+    const _m = new THREE.Matrix4();
+    const _s = new THREE.Vector3();
+    const _fwd = new THREE.Vector3();
+    const navlib = new NavlibClient(
+      {
+        read(property) {
+          const curWs = wsRef.current;
+          switch (property) {
+            case "view.affine":
+              camera.updateMatrixWorld();
+              return camera.matrixWorld.toArray();
+            case "view.perspective":
+              return true;
+            case "view.rotatable":
+              return true;
+            case "view.fov":
+              return THREE.MathUtils.degToRad(camera.fov);
+            case "view.frustum": {
+              const top = camera.near * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+              const right = top * camera.aspect;
+              return [-right, right, -top, top, camera.near, camera.far];
+            }
+            case "view.target":
+              return controls.target.toArray();
+            case "view.constructionPlane":
+              return null;
+            case "model.extents":
+              return contentBounds();
+            case "model.floorPlane":
+              return [0, 0, 1, 0];
+            case "model.unitsToMeters":
+              return 0.001;
+            case "pivot.position":
+              return (pivot ?? controls.target).toArray();
+            case "selection.empty":
+              return !(curWs.tab === "prepare" && curWs.selectedObject);
+            case "selection.extents": {
+              if (!(curWs.tab === "prepare" && curWs.selectedObject)) return null;
+              const wb = getObjectWorldBounds(curWs.selectedObject);
+              return [0, 1, 2].map((i) => wb.center[i] - wb.size[i] / 2).concat([0, 1, 2].map((i) => wb.center[i] + wb.size[i] / 2));
+            }
+            case "hit.lookat": {
+              const ray = new THREE.Raycaster(hitRay.origin, hitRay.direction.clone().normalize(), camera.near, camera.far);
+              let meshes = Array.from(objectMeshMapRef.current.values()).filter((m) => m.visible);
+              if (hitRay.selectionOnly && curWs.selectedObjectId) meshes = meshes.filter((m) => m.userData?.objectId === curWs.selectedObjectId);
+              const hit = ray.intersectObjects(meshes, false)[0];
+              return hit ? hit.point.toArray() : null;
+            }
+            case "pointer.position":
+              return new THREE.Vector3(pointerNdc.x, pointerNdc.y, -1).unproject(camera).toArray();
+            case "coordinateSystem":
+              return NAVLIB_COORDINATE_SYSTEM;
+            case "views.front":
+              return NAVLIB_FRONT_VIEW;
+            case "frame.timingSource":
+              return 1;
+            case "frame.time":
+              return lastFrameTime;
+          }
+          return undefined;
+        },
+        write(property, value) {
+          switch (property) {
+            case "motion":
+              driverMoving = Boolean(value);
+              return true;
+            case "view.affine": {
+              const prevTarget = controls.target.clone();
+              _m.fromArray(value as number[]);
+              _m.decompose(camera.position, camera.quaternion, _s);
+              camera.updateMatrixWorld();
+              // Keep the orbit target on the new line of sight at its depth, so panning and zooming carry it along.
+              _fwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
+              const depth = Math.max(controls.minDistance, prevTarget.sub(camera.position).dot(_fwd));
+              controls.target.copy(camera.position).addScaledVector(_fwd, depth);
+              freeCameraRef.current = true;
+              return true;
+            }
+            case "view.target":
+              controls.target.fromArray(value as number[]);
+              return true;
+            case "view.fov":
+              camera.fov = THREE.MathUtils.radToDeg(value as number);
+              camera.updateProjectionMatrix();
+              return true;
+            case "pivot.position":
+              pivot = new THREE.Vector3().fromArray(value as number[]);
+              return true;
+            case "hit.lookfrom":
+              hitRay.origin.fromArray(value as number[]);
+              return true;
+            case "hit.direction":
+              hitRay.direction.fromArray(value as number[]);
+              return true;
+            case "hit.aperture":
+              hitRay.aperture = value as number;
+              return true;
+            case "hit.selectionOnly":
+              hitRay.selectionOnly = Boolean(value);
+              return true;
+            case "commands.activeCommand": {
+              const cmd = DRIVER_COMMANDS.find((c) => c.id === value);
+              if (cmd) pressShortcut(cmd.key, cmd);
+              return true;
+            }
+            // The driver performs its own keys (views, Fit, menu); assigned Orca commands arrive as activeCommand.
+            case "events.keyPress":
+            case "transaction":
+            case "view.extents":
+            case "pivot.visible":
+            case "events.keyRelease":
+            case "settings.changed":
+            case "selection.affine":
+              return true;
+          }
+          return false;
+        },
+      },
+      "Orca Cloud",
+      DRIVER_COMMANDS
+    );
+    navlibRef.current = navlib;
+    const unsubDriver = navlib.onStateChange((s) => {
+      setDriverState(s);
+      if (s === "connected") wsRef.current.notify("3D mouse connected through the 3Dconnexion driver", "success");
+    });
+    let lastDriverAttempt = 0;
+    const tryDriver = async () => {
+      if (navlib.state === "connected" || navlib.state === "connecting" || Date.now() - lastDriverAttempt < 5000) return;
+      lastDriverAttempt = Date.now();
+      if (await canConnectWithoutPrompt()) void navlib.connect(3000);
+    };
+    void tryDriver();
+    const onWindowFocus = () => {
+      if (navlib.state === "connected") navlib.setFocus(true);
+      else void tryDriver();
+    };
+    const onWindowBlur = () => {
+      if (navlib.state === "connected") navlib.setFocus(false);
+    };
+    window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("blur", onWindowBlur);
 
     const worldUpVec = new THREE.Vector3(0, 0, 1);
     const viewRotMat = new THREE.Matrix3();
@@ -802,11 +1107,26 @@ export function Viewport3D({
       rafId = requestAnimationFrame(animate);
       const dt = (now - lastTime) / 1000;
       lastTime = now;
-      const smAxes = spaceMouse.readAxes();
-      const movedBySm = applySpaceMouseToCamera(smAxes, camera, controls, dt, smPrefsRef.current);
-      if (!movedBySm) {
-        controls.update();
+      lastFrameTime = now;
+      const smEvents = spaceMouse.drain(dt);
+      if (navlib.state === "connected") {
+        if (driverMoving) navlib.frame(now);
+      } else if (smEvents.length > 0) {
+        const modes = smModesRef.current;
+        let events = smEvents.filter((e) => !(e.kind === "rotation" ? modes.rotation : modes.panzoom));
+        if (modes.dominant) events = dominantAxisOnly(events);
+        if (
+          applyOrcaMotion(events, camera, controls.target, smParamsRef.current, {
+            fitDistance: sceneFitDistance(),
+            minDistance: controls.minDistance,
+            maxDistance: controls.maxDistance,
+          })
+        ) {
+          freeCameraRef.current = true;
+        }
       }
+      // OrbitControls re-levels the camera; skip it while the 3D mouse holds a free (possibly rolled) view.
+      if (!freeCameraRef.current) controls.update();
       camera.updateMatrixWorld();
       viewRotMat.setFromMatrix4(camera.matrixWorldInverse);
       worldUpEyeVec.copy(worldUpVec).applyMatrix3(viewRotMat).normalize();
@@ -829,7 +1149,13 @@ export function Viewport3D({
       unsubSmStatus();
       unsubSmBtn();
       spaceMouse.dispose();
-      smControllerRef.current = null;
+      smInputRef.current = null;
+      unsubDriver();
+      navlib.dispose();
+      navlibRef.current = null;
+      window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("blur", onWindowBlur);
+      renderer.domElement.removeEventListener("pointermove", onCanvasPointerMove);
       postPipeline.dispose();
       postPipelineRef.current = null;
       ro.disconnect();
@@ -1390,6 +1716,7 @@ export function Viewport3D({
     const ctrl = controlsRef.current;
     const curWs = wsRef.current;
     if (!cam || !ctrl) return;
+    freeCameraRef.current = false;
     if (preset === "fit" && curWs.tab === "preview" && curWs.parsedGcode) {
       const bMin = curWs.parsedGcode.bounds.min;
       const bMax = curWs.parsedGcode.bounds.max;
@@ -1459,35 +1786,48 @@ export function Viewport3D({
     });
   };
 
-  const handleSpaceMouseClick = async () => {
-    setRenderPopOpen(false);
-    if (smStatus.connected) {
-      setSmPopoverOpen((v) => !v);
-      return;
-    }
-    const ctrl = smControllerRef.current;
-    if (!ctrl) return;
-    if (!smStatus.webHidSupported) {
-      setSmPopoverOpen((v) => !v);
-      return;
-    }
-    try {
-      const next = await ctrl.connect();
-      if (!next.connected) {
-        ws.notify("No SpaceMouse selected", "info");
+  // Orca keeps 3Dconnexion settings per device.
+  const smDeviceKey = deviceStatus.deviceName ?? "default";
+  const smLoadedKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    smLoadedKeyRef.current = smDeviceKey;
+    setSmParams(loadSpaceMouseParams(smDeviceKey));
+  }, [smDeviceKey]);
+  useEffect(() => {
+    if (smInputRef.current) smInputRef.current.params = smParams;
+    if (smLoadedKeyRef.current === smDeviceKey) saveSpaceMouseParams(smDeviceKey, smParams);
+  }, [smParams, smDeviceKey]);
+
+  // Ctrl+M shows the 3Dconnexion settings, as in OrcaSlicer.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        setRenderPopOpen(false);
+        setSmPopoverOpen((v) => !v);
       }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const pairSpaceMouse = async () => {
+    try {
+      await smInputRef.current?.pair();
     } catch (err) {
-      ws.notify(err instanceof Error ? err.message : "Could not connect SpaceMouse", "error");
+      if (err instanceof DOMException && err.name === "NotFoundError") return; // chooser dismissed
+      ws.notify(err instanceof Error ? err.message : "Could not open the 3D mouse", "error");
     }
   };
 
-  const updateSmPrefs = (patch: Partial<SpaceMousePrefs>) => {
-    setSmPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      saveSpaceMousePrefs(next);
-      return next;
-    });
+  const connectDriver = async () => {
+    const ok = await navlibRef.current?.connect();
+    if (!ok) ws.notify("The 3Dconnexion driver did not answer. Install or start 3DxWare 10, then try again.", "error");
   };
+
+  const updateSmParams = (patch: Partial<SpaceMouseParams>) => setSmParams((prev) => ({ ...prev, ...patch }));
 
   // Dismiss context menu on outside click or Escape
   useEffect(() => {
@@ -1664,20 +2004,10 @@ export function Viewport3D({
         <div ref={smPopRef} style={{ position: "relative", display: "inline-flex" }}>
           <button
             className={`camera-btn spacemouse-btn ${smStatus.connected ? "active" : ""}`}
-            aria-label={
-              smStatus.connected
-                ? `3D SpaceMouse connected (${smStatus.deviceName}) — open settings`
-                : "3D SpaceMouse — connect 3Dconnexion controller"
-            }
-            title={
-              smStatus.connected
-                ? `${smStatus.deviceName} (${smStatus.source === "webhid" ? "WebHID" : "Gamepad"})`
-                : "Connect 3Dconnexion SpaceMouse (WebHID / Gamepad)"
-            }
-            onClick={handleSpaceMouseClick}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
+            aria-label="3D mouse: 3Dconnexion settings (Ctrl+M)"
+            title={smStatus.connected ? `${smStatus.deviceName} — 3Dconnexion settings (Ctrl+M)` : "3Dconnexion 3D mouse (Ctrl+M)"}
+            onClick={() => {
+              setRenderPopOpen(false);
               setSmPopoverOpen((v) => !v);
             }}
           >
@@ -1686,73 +2016,112 @@ export function Viewport3D({
           </button>
 
           {smPopoverOpen && (
-            <div className="spacemouse-popover" role="dialog" aria-label="SpaceMouse settings">
+            <div className="spacemouse-popover sm-settings" role="dialog" aria-label="3Dconnexion settings">
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <strong style={{ fontSize: 12 }}>3Dconnexion SpaceMouse</strong>
+                <strong style={{ fontSize: 12 }}>3Dconnexion</strong>
                 <span className="mono" style={{ fontSize: 10.5, color: smStatus.connected ? "var(--accent-text)" : "var(--text-muted)" }}>
-                  {smStatus.connected ? (smStatus.source === "webhid" ? "WebHID" : "Gamepad") : "Disconnected"}
+                  {smStatus.source === "driver" ? "Driver" : smStatus.source === "webhid" ? "WebHID" : smStatus.source === "gamepad" ? "Gamepad" : "Not connected"}
                 </span>
               </div>
-              {smStatus.deviceName && (
-                <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>{smStatus.deviceName}</div>
+              {smStatus.deviceName && <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>{smStatus.deviceName}</div>}
+
+              {smStatus.source === "driver" ? (
+                <div className="sm-note">
+                  The 3Dconnexion driver moves the view with your 3DxWare speeds and buttons. Orca commands are listed in 3Dconnexion
+                  Settings, where you can put them on any button.
+                </div>
+              ) : (
+                <>
+                  {!smStatus.connected && (
+                    <div className="sm-note">Move the cap to connect. With 3DxWare installed, connect to the driver once and it reconnects by itself.</div>
+                  )}
+                  <div className="sm-group-label">Speed</div>
+                  {(
+                    [
+                      ["translationSpeed", "Translate"],
+                      ["rotationSpeed", "Rotation"],
+                      ["zoomSpeed", "Zoom"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="sm-slider">
+                      <span>{label}</span>
+                      <input
+                        type="range"
+                        min={SPACEMOUSE_PARAM_LIMITS[key][0]}
+                        max={SPACEMOUSE_PARAM_LIMITS[key][1]}
+                        step={0.1}
+                        value={smParams[key]}
+                        onChange={(e) => updateSmParams({ [key]: Number(e.target.value) })}
+                      />
+                      <span className="mono">{smParams[key].toFixed(1)}</span>
+                    </label>
+                  ))}
+                  <div className="sm-group-label">Deadzone</div>
+                  {(
+                    [
+                      ["translationDeadzone", "Translation/Zoom"],
+                      ["rotationDeadzone", "Rotation"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="sm-slider">
+                      <span>{label}</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={SPACEMOUSE_PARAM_LIMITS[key][1]}
+                        step={0.01}
+                        value={smParams[key]}
+                        onChange={(e) => updateSmParams({ [key]: Number(e.target.value) })}
+                      />
+                      <span className="mono">{smParams[key].toFixed(2)}</span>
+                    </label>
+                  ))}
+                  <div className="sm-group-label">Options</div>
+                  <div className="sm-options">
+                    {(
+                      [
+                        ["swapYZ", "Swap Y/Z axes"],
+                        ["invertX", "Invert X axis"],
+                        ["invertY", "Invert Y axis"],
+                        ["invertZ", "Invert Z axis"],
+                        ["invertYaw", "Invert Yaw axis"],
+                        ["invertPitch", "Invert Pitch axis"],
+                        ["invertRoll", "Invert Roll axis"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label key={key}>
+                        <input type="checkbox" checked={smParams[key]} onChange={(e) => updateSmParams({ [key]: e.target.checked })} />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                  {(smModes.rotation || smModes.panzoom || smModes.dominant) && (
+                    <div className="sm-note">
+                      {[smModes.rotation && "Rotation locked", smModes.panzoom && "Pan/zoom locked", smModes.dominant && "Dominant axis"]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </div>
+                  )}
+                </>
               )}
-              {!smStatus.connected && !smStatus.webHidSupported && (
-                <div style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.35 }}>
-                  WebHID requires Chrome/Edge. Move your SpaceMouse cap to auto-detect via Gamepad API.
+
+              {smStatus.source !== "driver" && (
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button className="btn btn-sm" style={{ flex: 1 }} onClick={connectDriver} disabled={driverState === "connecting"}>
+                    {driverState === "connecting" ? "Connecting…" : "Use 3DxWare driver"}
+                  </button>
+                  {smStatus.webHidSupported &&
+                    (smStatus.source === "webhid" ? (
+                      <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => void smInputRef.current?.unpair()}>
+                        Forget device
+                      </button>
+                    ) : (
+                      <button className="btn btn-sm" style={{ flex: 1 }} onClick={pairSpaceMouse}>
+                        Pair over USB
+                      </button>
+                    ))}
                 </div>
               )}
-              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 11.5 }}>
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <span style={{ color: "var(--text-secondary)" }}>Sensitivity</span>
-                  <span className="mono">{smPrefs.sensitivity.toFixed(2)}×</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.25}
-                  max={2.5}
-                  step={0.05}
-                  value={smPrefs.sensitivity}
-                  onChange={(e) => updateSmPrefs({ sensitivity: Number(e.target.value) })}
-                  style={{ accentColor: "var(--accent)" }}
-                />
-              </label>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={smPrefs.invertAxes}
-                  onChange={(e) => updateSmPrefs({ invertAxes: e.target.checked })}
-                />
-                <span>Camera-centric mode (invert axes)</span>
-              </label>
-              <div style={{ display: "flex", gap: 6 }}>
-                {smStatus.connected && smStatus.source === "webhid" ? (
-                  <button
-                    className="btn btn-sm"
-                    style={{ flex: 1 }}
-                    onClick={async () => {
-                      await smControllerRef.current?.disconnect();
-                      setSmPopoverOpen(false);
-                      ws.notify("Disconnected SpaceMouse", "info");
-                    }}
-                  >
-                    Disconnect
-                  </button>
-                ) : smStatus.webHidSupported ? (
-                  <button
-                    className="btn btn-sm btn-primary"
-                    style={{ flex: 1 }}
-                    onClick={async () => {
-                      try {
-                        await smControllerRef.current?.connect();
-                      } catch (err) {
-                        ws.notify(err instanceof Error ? err.message : "Could not connect SpaceMouse", "error");
-                      }
-                    }}
-                  >
-                    Connect via WebHID
-                  </button>
-                ) : null}
-              </div>
             </div>
           )}
         </div>
