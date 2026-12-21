@@ -1,10 +1,10 @@
-# @orca-cloud/react
+# @lordbagel42/orca-react
 
-The Orca Cloud slicer as one embeddable React component, `<OrcaSlicer>`, plus the framework-free pieces it is built on (`OrcaSession`, `createOrcaApi`, the types) and a server-side forwarder (`@orca-cloud/react/forward`). The package is private for now; its npm name is not decided.
+The Orca Cloud slicer as one embeddable React component, `<OrcaSlicer>`, plus the framework-free pieces it is built on (`OrcaSession`, `createOrcaApi`, the types) and a server-side forwarder (`@lordbagel42/orca-react/forward`).
 
 ```tsx
-import { OrcaSlicer } from "@orca-cloud/react";
-import "@orca-cloud/react/styles.css";
+import { OrcaSlicer } from "@lordbagel42/orca-react";
+import "@lordbagel42/orca-react/styles.css";
 
 export function Slicer() {
   return (
@@ -14,6 +14,40 @@ export function Slicer() {
   );
 }
 ```
+
+## Install
+
+The package is on GitHub Packages, not npm. Tell your package manager where the `@lordbagel42` scope lives, with a GitHub token that has `read:packages`:
+
+```ini
+# .npmrc
+@lordbagel42:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
+```
+
+Then run `pnpm add @lordbagel42/orca-react`.
+
+## Pages without a bundler
+
+Each [release](https://github.com/lordbagel42/orca-cloud/releases) also attaches `orca-slicer.js` and `orca-slicer.css`, a standalone build with React included. They download without a token, so a server-rendered page (Django, Rails, plain HTML) can serve them as static files:
+
+```html
+<link rel="stylesheet" href="/static/orca-slicer.css" />
+<div id="slicer" style="height: 720px"></div>
+<script type="module">
+  import { mountOrcaSlicer } from "/static/orca-slicer.js";
+  const slicer = mountOrcaSlicer(document.getElementById("slicer"), {
+    api: { baseUrl: "/orca" },
+    persistence: false,
+    features: { tabs: ["prepare", "preview"], export: false },
+  });
+  await slicer.importUrl("/media/ship-12/model.stl");
+</script>
+```
+
+`mountOrcaSlicer(element, props)` takes the same props as `<OrcaSlicer>` and returns `update(props)`, `importUrl(url, name?)` (STL, OBJ or 3MF), `importFiles(files)` and `unmount()`. `importUrl` works even when `features.import` is off, so a page can load its own model while users cannot add others. The same build is in the package as `@lordbagel42/orca-react/standalone` and `/standalone.css`.
+
+## Usage
 
 `api.baseUrl` is the host's own route that forwards to the slicing API and adds the API key on the server (see `createOrcaForwarder` in the repository README). Browsers never hold the key. The component fills its container, so give the container a height.
 
@@ -73,7 +107,7 @@ Shortcuts belong to one instance. A key acts in an instance when focus is inside
 
 ## Styles
 
-`@orca-cloud/react/styles.css` scopes every rule under `.orca-slicer`, the root of each instance, so it does not restyle the host page. The design tokens from DESIGN.md (`--accent`, `--bg-panel`, `--text-primary`, …) are custom properties on that root; override them with `theme` or with a more specific rule such as `.my-app .orca-slicer { --accent: #3b82f6; }`. Fonts come from `--orca-font-sans` and `--orca-font-mono`, falling back to Geist when the page loads it and to system fonts otherwise.
+`@lordbagel42/orca-react/styles.css` scopes every rule under `.orca-slicer`, the root of each instance, so it does not restyle the host page. The design tokens from DESIGN.md (`--accent`, `--bg-panel`, `--text-primary`, …) are custom properties on that root; override them with `theme` or with a more specific rule such as `.my-app .orca-slicer { --accent: #3b82f6; }`. Fonts come from `--orca-font-sans` and `--orca-font-mono`, falling back to Geist when the page loads it and to system fonts otherwise.
 
 The layout responds to the instance's width (container queries), not the viewport's, and dialogs, menus and toasts stay inside the instance.
 
@@ -95,6 +129,8 @@ A token can point at the host page's own variables, so the slicer follows the pa
 
 ## Building
 
-`pnpm build` writes ESM (`dist/index.js`, `dist/session.js`, `dist/forward.js`), declarations (`dist/*.d.ts`) and `dist/styles.css`. The package `exports` point consumers at `dist/`. Inside this workspace, apps/web resolves the `orca-cloud-source` export condition (Vite `resolve.conditions`, esbuild `conditions`, TypeScript `customConditions`) to `src/`, so it needs no package build and library edits reload like app code.
+`pnpm build` writes ESM (`dist/index.js`, `dist/session.js`, `dist/forward.js`), declarations (`dist/*.d.ts`), `dist/styles.css` and the standalone build (`dist/standalone/`). The package `exports` point consumers at `dist/`. Inside this workspace, apps/web resolves the `orca-cloud-source` export condition (Vite `resolve.conditions`, esbuild `conditions`, TypeScript `customConditions`) to `src/`, so it needs no package build and library edits reload like app code.
+
+Pushing a tag `orca-react-v<version>` that matches `package.json` publishes the package to GitHub Packages and creates the release with the standalone files (`.github/workflows/release-orca-react.yml`).
 
 apps/web serves a dev-only example at `/embed-demo` (`apps/web/src/dev/EmbedDemo.tsx`): two instances side by side in a host page, one of them restricted.

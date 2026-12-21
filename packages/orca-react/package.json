@@ -1,6 +1,5 @@
 {
-  "name": "@orca-cloud/react",
-  "private": true,
+  "name": "@lordbagel42/orca-react",
   "type": "module",
   "sideEffects": [
     "*.css"
@@ -24,13 +23,20 @@
     "./styles.css": {
       "orca-cloud-source": "./src/styles.css",
       "default": "./dist/styles.css"
+    },
+    "./standalone": {
+      "types": "./dist/standalone.d.ts",
+      "default": "./dist/standalone/orca-slicer.js"
+    },
+    "./standalone.css": {
+      "default": "./dist/standalone/orca-slicer.css"
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "vite build && tsc -p tsconfig.build.json",
+    "build": "vite build && vite build -c vite.standalone.config.ts && tsc -p tsconfig.build.json",
     "check": "tsc --noEmit",
     "test": "vitest run"
   },
@@ -54,5 +60,16 @@
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
     "vitest": "^3.1.3"
+  },
+  "version": "0.1.0",
+  "description": "Embeddable OrcaSlicer workspace for React, backed by the Orca Cloud slicing API.",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lordbagel42/orca-cloud.git",
+    "directory": "packages/orca-react"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
   }
 }
