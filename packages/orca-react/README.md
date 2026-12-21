@@ -78,7 +78,7 @@ Everything except `api` is optional, and the defaults reproduce the full Orca Cl
 | `persistence` | `false \| { key: string }`: IndexedDB record for the project | `{ key: "active" }` |
 | `theme` | `OrcaTheme`: design tokens, such as `{ accent: "#3b82f6" }`; see [Themes](#themes) | DESIGN.md tokens |
 | `className`, `style` | applied to the root element | |
-| `onSliced` | `(result: OrcaSliceResult) => void`: `job`, `stats` (`printTimeSeconds`, `printTimeLabel`, `filamentGrams`, `filamentMeters`, `layers`), `getGcode()`, `getSliced3mf()` (downloads on first call) | |
+| `onSliced` | `(result: OrcaSliceResult) => void`: `job`, `stats` (`printTimeSeconds`, `printTimeLabel`, `filamentGrams`, `filamentMeters`, `layers`, `sizeMm` as [width, depth, height] of the plate's visible objects), `warnings` (OrcaSlicer's texts for a slice that succeeded anyway, such as a floating cantilever; a slice OrcaSlicer refuses, such as one with a floating part, reaches `onError`), `getGcode()`, `getSliced3mf()` (downloads on first call) | |
 | `onExport` | `(file: { blob, fileName, kind }) => void`: receives exports instead of a browser download | download |
 | `onChange` | `(state: OrcaSessionState) => void` | |
 | `onError` | `(message: string) => void`: every error message, also shown as a toast | |
