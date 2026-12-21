@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { BlobStoreError } from "./blobstore.ts";
-import { CATALOG, DATA, LOG_TAIL_BYTES, MAX_OUTPUT, ORCA_BIN, ROOT, TIMEOUT, monotonic, now } from "./config.ts";
+import { CATALOG, DATA, LOG_TAIL_BYTES, MAX_OUTPUT, ORCA_BIN, ROOT, SLICE_WORKERS, TIMEOUT, monotonic, now } from "./config.ts";
 import {
   PyFloat,
   RuntimeError,
@@ -531,13 +531,13 @@ export function isWorkerAlive(): boolean {
   return workerAlive;
 }
 
-/** Warm up on the worker, so a job that boots the instance waits for it instead of running alongside it. */
+/** Warm up before the workers start, so a job that boots the instance waits for it instead of running alongside it. */
 export function startWorker() {
   workerAlive = true;
   void (async () => {
     await warmUpOrca();
     try {
-      await workerLoop();
+      await Promise.all(Array.from({ length: SLICE_WORKERS }, workerLoop));
     } catch (exc) {
       console.log("Fatal job worker bookkeeping failure; restarting service");
       console.error(exc);

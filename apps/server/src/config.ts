@@ -28,6 +28,14 @@ export const API_DOCS_NOTICE = strip(env.API_DOCS_NOTICE ?? "");
 // accepted keys by SHA-256 digest (src/apikeys.ts, scripts/keys.ts).
 export const GLOBAL_CONFIG = strip(env.GLOBAL_CONFIG || env.EDGE_CONFIG || "");
 
+function countFrom(name: string, fallback: number, max: number): number {
+  const raw = strip(env[name] ?? "");
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > max) throw new Error(`${name} must be a whole number from 1 to ${max}`);
+  return n;
+}
+
 function readKeyFile(path: string, message: string): string {
   const token = strip(readFileSync(path, "utf-8"));
   if (token.length < 32) throw new Error(message);
@@ -67,9 +75,11 @@ if (REQUIRE_KEY_EVERYWHERE && !AUTH_REQUIRED) {
 export const MAX_INPUT = 50 * 1024 * 1024; // 50 MiB (supports rich 3MF & high-poly STL)
 export const MAX_STL_V1 = 20 * 1024 * 1024;
 export const MAX_OUTPUT = 64 * 1024 * 1024;
-// Per key (env keys, keyless callers and the /api alias share one identity): one running and
-// four queued/uploading jobs on this instance, sixteen retained jobs and 64 configuration handles.
-export const MAX_PENDING = 5;
+// Jobs sliced at the same time on this instance; one per vCPU is the most that gains anything.
+export const SLICE_WORKERS = countFrom("SLICE_WORKERS", 1, 8);
+// Per key (env keys, keyless callers and the /api alias share one identity): MAX_PENDING running,
+// queued or uploading jobs on this instance, sixteen retained jobs and 64 configuration handles.
+export const MAX_PENDING = countFrom("MAX_PENDING", 5, 16);
 export const MAX_RETAINED = 16;
 export const MAX_CONFIG_HANDLES = 64;
 // Safety caps across all keys: pending jobs on this instance, retained jobs and handles overall.
@@ -101,8 +111,8 @@ export const LIMITS = {
   max_upload_bytes: MAX_STL_V1,
   max_3mf_upload_bytes: MAX_INPUT,
   max_output_bytes: MAX_OUTPUT,
-  max_running: 1,
-  max_queued: 4,
+  max_running: SLICE_WORKERS,
+  max_queued: Math.max(0, MAX_PENDING - SLICE_WORKERS),
   runtime_seconds: TIMEOUT,
   retention_seconds: TTL,
   max_retained_jobs: MAX_RETAINED,

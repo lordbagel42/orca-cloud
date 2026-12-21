@@ -22,6 +22,8 @@ All off by default; orca.bagelindustries.com and local runs use only the env key
 - `EDGE_CONFIG` or `GLOBAL_CONFIG` (the Vercel Global Config connection string): also accept the keys listed in its item `keys`, `{ "<sha256 hex of key>": { "name": "…", "created_at": "…", "revoked": true? } }`, read with `@vercel/global-config`. Reads are cached for 10 s, so new, revoked and deleted keys take effect within 10 s. If the store cannot be read, these keys get 503 (fail closed); env keys keep working.
 - `API_DOCS_NOTICE`: Markdown shown first in the API reference at `GET /`, such as how to get a key.
 - `REQUIRE_KEY_EVERYWHERE=1`: every route except `GET /healthz`, `GET /` and `GET /openapi.json` needs a key, including `/v1/presets`, `/v2/profiles*`, `/v2/settings` and `/v2/assets/*`. The keyless `/api/*` alias is ignored even with `OPEN_WEB_API=1`. OPTIONS preflights still answer 204. The server refuses to start without a key source.
+- `SLICE_WORKERS` (default 1, at most 8): jobs sliced at the same time on each instance. Set it to the instance's vCPU count.
+- `MAX_PENDING` (default 5, at most 16): running, queued and uploading jobs a key may have on each instance.
 - `DIRECT_API=0`: `POST /v1/jobs?preset=…` (the fixed preset used by `client/slice.mjs` and the Executor app) answers 403. The routes the browser library uses stay.
 
 Each Global Config key is its own identity, its SHA-256 digest. Env keys, keyless callers and `/api` share one identity, as before. Jobs record their key's digest in `owner` (also in the Blob job record, so every instance enforces it; it is never returned), and configurations are stored per identity (`configs/<digest>/<id>.json`). Another identity gets 404 for them, and `GET /v1/jobs` lists only the caller's jobs. Per identity: five pending jobs on an instance, sixteen retained jobs and 64 configuration handles; across all identities: sixteen pending per instance, 64 retained jobs and 256 handles. The worker alternates between identities' queued jobs. Staged meshes (`/v2/meshes`) stay shared by content hash.
@@ -40,7 +42,7 @@ Each change reads the item and upserts the whole `keys` object through `PATCH ht
 ## Bounds and recovery
 
 - Input 20 MiB; output and each native file 64 MiB.
-- One running job per instance; at most five pending (running, queued or uploading) jobs per key and sixteen in total (see Access control); 300 second wall timeout and CPU-time limit; kills the complete process group on timeout and exit.
+- One running job per instance unless `SLICE_WORKERS` says more; at most five pending (running, queued or uploading) jobs per key unless `MAX_PENDING` says otherwise, and sixteen in total (see Access control); 300 second wall timeout and CPU-time limit; kills the complete process group on timeout and exit.
 - Sixteen retained jobs per key, expires 24 hours after creation. Admission returns 429 rather than silently evicting unexpired jobs.
 - Native scratch and per-job HOME live only on a 256 MiB tmpfs. Successful output is copied into a temporary retained file and atomically renamed before publishing success. Input, scratch and intermediate 3MF are removed on terminalization.
 - Retained STL/G-code is bounded by sixteen 64 MiB slots, plus at most one 64 MiB publication copy; native scratch cannot spill into host disk. SQLite stores only these sixteen small records. Gateway temp storage is a separate 32 MiB tmpfs, request buffering disabled.

@@ -619,6 +619,28 @@ describe("locked-down server with Global Config keys", () => {
   }, 60_000);
 });
 
+describe("server with two slice workers", () => {
+  const server = new Server();
+  beforeAll(() => server.start({ AUTH_MODE: "none", SLICE_WORKERS: "2", MAX_PENDING: "8" }), 30_000);
+  afterAll(() => server.stop());
+
+  test("slices two jobs at a time and queues up to MAX_PENDING", async () => {
+    expect((await http(`${server.base}/healthz`)).data.limits).toMatchObject({ max_running: 2, max_queued: 6 });
+    const cfg = await http(`${server.base}/v2/configurations`, "POST", JSON.stringify(A1M_CONFIG), "application/json");
+    const sent = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        http(`${server.base}/v2/jobs?configuration=${cfg.data.id}`, "POST", makeCubeStl(90, 90), "model/stl"),
+      ),
+    );
+    expect(sent.map((r) => r.status)).toEqual(Array(8).fill(202));
+    const jobs = await Promise.all(sent.map((r) => waitForJob(server.base, r.data.id)));
+    expect(jobs.map((j) => j.status)).toEqual(Array(8).fill("succeeded"));
+    // How many were running as each one started, itself included.
+    const running = jobs.map((a) => jobs.filter((b) => b.started_at <= a.started_at && b.finished_at > a.started_at).length);
+    expect(Math.max(...running)).toBe(2);
+  }, 120_000);
+});
+
 describe("locked-down server's API reference", () => {
   const server = new Server();
   const KEY = "k".repeat(40);
