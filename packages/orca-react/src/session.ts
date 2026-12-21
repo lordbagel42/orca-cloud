@@ -139,6 +139,8 @@ export interface OrcaSessionOptions {
   defaults?: { printer?: ProfileRef; process?: ProfileRef; filament?: ProfileRef };
   /** Process settings forced onto every slice; `setSettingValue` ignores these keys. */
   lockedProcessSettings?: OrcaSettingsMap;
+  /** Color of a new project's first filament, as "#rrggbb". Other values are ignored. Defaults to green. */
+  filamentColor?: string;
   /** Receives every user-facing message, such as to show it as a toast. */
   onNotify?: (message: string, kind: OrcaNoticeKind) => void;
   /** Called right before a finished slice's G-code becomes `parsedGcode`. */
@@ -169,12 +171,12 @@ function makeDefaultPlate(): Plate {
   };
 }
 
-function makeDefaultFilaments(filament: ProfileRef = DEFAULT_FILAMENT): FilamentSlot[] {
+function makeDefaultFilaments(filament: ProfileRef = DEFAULT_FILAMENT, color = "#22c55e"): FilamentSlot[] {
   return [
     {
       id: "fil-1",
       profile: { ...filament },
-      color: "#22c55e",
+      color,
       overrides: {},
     },
   ];
@@ -244,7 +246,10 @@ export class OrcaSession {
       processSettings: {},
       processOverrides: {},
       bedType: "Textured PEI Plate",
-      filaments: makeDefaultFilaments(defaults.filament),
+      filaments: makeDefaultFilaments(
+        defaults.filament,
+        /^#[0-9a-f]{6}$/i.test(options.filamentColor ?? "") ? options.filamentColor : undefined
+      ),
       flushMatrix: [[0]],
       plates: [makeDefaultPlate()],
       activePlateId: "plate-1",

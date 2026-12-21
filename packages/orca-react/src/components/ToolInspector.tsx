@@ -87,7 +87,7 @@ export function ToolInspector({ ws }: { ws: WorkspaceAPI }) {
             onClick={ws.deleteSelected}
             aria-label="Delete selected object"
           >
-            <Trash2 size={13} color="#fca5a5" />
+            <Trash2 size={13} style={{ color: "var(--danger-text)" }} />
           </button>
         )}
       </div>
@@ -366,7 +366,7 @@ export function ToolInspector({ ws }: { ws: WorkspaceAPI }) {
                <><Box size={14} /> {obj.name}</>}
             </span>
             <button className="icon-btn icon-btn-sm" title="Delete object" onClick={ws.deleteSelected} aria-label="Delete object">
-              <Trash2 size={13} color="#fca5a5" />
+              <Trash2 size={13} style={{ color: "var(--danger-text)" }} />
             </button>
           </div>
 

@@ -42,7 +42,7 @@ Everything except `api` is optional, and the defaults reproduce the full Orca Cl
 | `settings.locked` | `Record<string, OrcaValue>`: process values sent with every slice; shown read-only | none |
 | `settings.advanced` | `boolean`: the Basic/Advanced toggle and the all-native-settings editor | `true`, or `false` when `visible` is set |
 | `persistence` | `false \| { key: string }`: IndexedDB record for the project | `{ key: "active" }` |
-| `theme` | `Record<string, string>`: design tokens, such as `{ accent: "#3b82f6" }` | DESIGN.md tokens |
+| `theme` | `OrcaTheme`: design tokens, such as `{ accent: "#3b82f6" }`; see [Themes](#themes) | DESIGN.md tokens |
 | `className`, `style` | applied to the root element | |
 | `onSliced` | `(result: OrcaSliceResult) => void`: `job`, `stats` (`printTimeSeconds`, `printTimeLabel`, `filamentGrams`, `filamentMeters`, `layers`), `getGcode()`, `getSliced3mf()` (downloads on first call) | |
 | `onExport` | `(file: { blob, fileName, kind }) => void`: receives exports instead of a browser download | download |
@@ -76,6 +76,22 @@ Shortcuts belong to one instance. A key acts in an instance when focus is inside
 `@orca-cloud/react/styles.css` scopes every rule under `.orca-slicer`, the root of each instance, so it does not restyle the host page. The design tokens from DESIGN.md (`--accent`, `--bg-panel`, `--text-primary`, …) are custom properties on that root; override them with `theme` or with a more specific rule such as `.my-app .orca-slicer { --accent: #3b82f6; }`. Fonts come from `--orca-font-sans` and `--orca-font-mono`, falling back to Geist when the page loads it and to system fonts otherwise.
 
 The layout responds to the instance's width (container queries), not the viewport's, and dialogs, menus and toasts stay inside the instance.
+
+## Themes
+
+Every color, shadow and radius in the UI and the 3D view's background comes from a token, so `theme` restyles all of it. `OrcaTheme` lists the tokens with their roles:
+
+- Surfaces: `bg-stage`, `bg-frame`, `bg-panel`, `bg-surface`, `bg-hover`, `bg-active`, `bg-overlay`, `bg-popover`.
+- Lines and text: `border-subtle`, `border-default`, `border-strong`, `border-overlay`, `text-primary`, `text-secondary`, `text-muted`.
+- Accent: `accent`, then `accent-hover`, `accent-fg` (text on an accent fill), `accent-tint`, `accent-line` and `accent-text`. The other accent tokens follow `accent`, so one color is often enough.
+- Status: `success`, `warning`, `danger`, `danger-text`, `info`.
+- Depth: `scrim`, `shadow-sm`, `shadow-md`, `shadow-lg`, and `radius-sm` to `radius-xl`.
+- 3D view: `viewport-top`, `viewport-middle`, `viewport-bottom`. The view reads them when it starts and when `theme` changes.
+- Model: `filament`, the first filament's color in a new project and so the model's color before slicing. It must be a `#rrggbb` value, because it is project data: it is read on mount, saved with the project and sent to Orca.
+
+A token can point at the host page's own variables, so the slicer follows the page: `{ "bg-panel": "var(--surface, #111f30)" }`. G-code line-type colors, the colors of added filaments and the X/Y/Z axis colors stay as in OrcaSlicer, because they carry meaning.
+
+[examples/embed/src/atlantisTheme.ts](../../examples/embed/src/atlantisTheme.ts) is a complete theme for the Hack Club Atlantis reviewer pages ("dark oceanic"). It follows their `--oc-*` variables and falls back to the same colors.
 
 ## Building
 

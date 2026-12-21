@@ -9,6 +9,16 @@ describe("OrcaSession", () => {
     vi.unstubAllGlobals();
   });
 
+  it("starts a new project's filament with filamentColor, and ignores a color Orca cannot take", () => {
+    const { fetchImpl } = fakeBackend();
+    const blue = new OrcaSession({ persistence: false, fetch: fetchImpl, filamentColor: "#4aa3e8" });
+    expect(blue.getState().filaments[0].color).toBe("#4aa3e8");
+    const cssVar = new OrcaSession({ persistence: false, fetch: fetchImpl, filamentColor: "var(--oc-tide)" });
+    expect(cssVar.getState().filaments[0].color).toBe("#22c55e");
+    blue.dispose();
+    cssVar.dispose();
+  });
+
   it("edits, changes printers and slices without React or a DOM", async () => {
     const idb = { open: vi.fn() };
     vi.stubGlobal("indexedDB", idb);

@@ -4,6 +4,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import { ChevronRight } from "lucide-react";
 import type { CameraPresetId, WorkspaceAPI } from "../useWorkspace";
+import { useOrcaSlicerProps } from "../context";
 import type { BedType, GcodeFeatureType, ParsedGcode, SceneObject, SubPartType } from "../types";
 import {
   computeLayOnFaceRotation,
@@ -307,16 +308,27 @@ const CTX_PRIMITIVES: Array<{ kind: PrimitiveKind; label: string }> = [
   { kind: "disc", label: "Disc" },
 ];
 
-function createStudioBackdropTexture(): THREE.CanvasTexture {
+// A theme token as a color canvas and three.js can parse: the browser resolves var() and color-mix().
+function themeColor(el: HTMLElement, token: string, fallback: string): string {
+  const probe = document.createElement("span");
+  probe.style.display = "none";
+  probe.style.color = `var(${token}, ${fallback})`;
+  el.appendChild(probe);
+  const color = getComputedStyle(probe).color;
+  probe.remove();
+  return color || fallback;
+}
+
+function createStudioBackdropTexture(el: HTMLElement): THREE.CanvasTexture {
   const c = document.createElement("canvas");
   c.width = 512;
   c.height = 512;
   const ctx = c.getContext("2d")!;
-  // OrcaSlicer dark-mode vertical viewport gradient (background.fs)
+  // OrcaSlicer dark-mode vertical viewport gradient (background.fs), overridable with --viewport-*.
   const grad = ctx.createLinearGradient(0, 0, 0, 512);
-  grad.addColorStop(0, "#262930");
-  grad.addColorStop(0.55, "#202329");
-  grad.addColorStop(1, "#191c21");
+  grad.addColorStop(0, themeColor(el, "--viewport-top", "#262930"));
+  grad.addColorStop(0.55, themeColor(el, "--viewport-middle", "#202329"));
+  grad.addColorStop(1, themeColor(el, "--viewport-bottom", "#191c21"));
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 512);
   const tex = new THREE.CanvasTexture(c);
@@ -389,8 +401,6 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
     if (!host) return;
 
     const scene = new THREE.Scene();
-    const backdropTex = createStudioBackdropTexture();
-    scene.background = backdropTex;
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(42, host.clientWidth / Math.max(1, host.clientHeight), 0.5, 4000);
@@ -1162,11 +1172,21 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
       renderer.domElement.removeEventListener("contextmenu", onContextMenu);
       controls.dispose();
       transform.dispose();
-      backdropTex.dispose();
       renderer.dispose();
       renderer.domElement.remove();
     };
   }, []);
+
+  // The background follows the theme: redrawn when the `theme` prop changes.
+  const themeKey = JSON.stringify(useOrcaSlicerProps().theme ?? null);
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const host = hostRef.current;
+    if (!scene || !host) return;
+    const backdrop = createStudioBackdropTexture(host);
+    scene.background = backdrop;
+    return () => backdrop.dispose();
+  }, [themeKey]);
 
   // Defer official 3D hotend STL mesh until Preview tab is opened
   useEffect(() => {
@@ -1461,7 +1481,7 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
       const cutMesh = new THREE.Mesh(
         new THREE.PlaneGeometry(pw, pd),
         new THREE.MeshBasicMaterial({
-          color: "#22c55e",
+          color: hostRef.current ? themeColor(hostRef.current, "--accent", "#22c55e") : "#22c55e",
           transparent: true,
           opacity: 0.25,
           side: THREE.DoubleSide,
@@ -1473,7 +1493,7 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
 
       const border = new THREE.LineSegments(
         new THREE.EdgesGeometry(new THREE.PlaneGeometry(pw, pd)),
-        new THREE.LineBasicMaterial({ color: "#4ade80" })
+        new THREE.LineBasicMaterial({ color: hostRef.current ? themeColor(hostRef.current, "--accent-text", "#4ade80") : "#4ade80" })
       );
       border.position.set(wb.center[0], wb.center[1], ws.cutHeight);
       overlay.add(border);
@@ -1888,7 +1908,7 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
             inset: 12,
             border: "2px dashed var(--accent)",
             borderRadius: 12,
-            background: "rgba(34, 197, 94, 0.08)",
+            background: "color-mix(in srgb, var(--accent) 8%, transparent)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
