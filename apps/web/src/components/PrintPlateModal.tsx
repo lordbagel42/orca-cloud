@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Cloud, Download, Loader2, Printer, RefreshCw, Send, X } from "lucide-react";
 import type { BambuCloudAPI } from "../store/useBambuCloud";
 import type { DevicesAPI } from "../store/useDevices";
@@ -41,14 +41,17 @@ export function PrintPlateModal({ open, onClose, onOpenConnect, bambu, devices, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, bambu.selectedPrinter?.serial, bambu.state.printers]);
 
+  // Read through a ref so a re-render during the Escape press does not swap the listener out.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !sending) onClose();
+      if (e.key === "Escape" && !sending) onCloseRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, sending, onClose]);
+  }, [open, sending]);
 
   const localTarget = localDevices.find((e) => e.id === targetSerial)?.local || null;
 

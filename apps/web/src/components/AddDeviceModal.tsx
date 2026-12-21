@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Loader2, Plug, X } from "lucide-react";
 import { createLocalDriver } from "../lib/devices";
 import { normalizeHostUrl } from "../lib/devices/http";
@@ -33,12 +33,15 @@ export function AddDeviceModal({ open, initial, viaProxy, onClose, onSave }: Pro
     setResult(null);
   }, [open, initial]);
 
+  // Read through a ref so a re-render during the Escape press does not swap the listener out.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCloseRef.current();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

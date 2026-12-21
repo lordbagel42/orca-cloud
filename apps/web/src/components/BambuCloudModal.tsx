@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Cloud,
@@ -35,15 +35,18 @@ export function BambuCloudModal({ open, onClose, bambu, ws }: Props) {
   const [tfaCode, setTfaCode] = useState("");
   const [apiKeyInput, setApiKeyInput] = useState("");
 
+  // Read through a ref so a re-render during the Escape press does not swap the listener out.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     if (!open) return;
     setApiBase(bambu.state.apiBase || DEFAULT_BAMBU_API_BASE);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, bambu.state.apiBase, onClose]);
+  }, [open, bambu.state.apiBase]);
 
   if (!open) return null;
 

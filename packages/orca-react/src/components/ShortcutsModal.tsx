@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 
 const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> = [
@@ -52,13 +52,17 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> 
 ];
 
 export function ShortcutsModal({ onClose }: { onClose: () => void }) {
+  // Subscribe once: the workspace's own keydown handler re-renders before this listener runs, and
+  // re-subscribing then would drop the listener for the Escape press that is being dispatched.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
