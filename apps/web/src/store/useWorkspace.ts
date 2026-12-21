@@ -20,22 +20,7 @@ import type {
   SubPartType,
   WorkspaceTab,
 } from "@orca-cloud/react/types";
-import {
-  createConfiguration,
-  download3mf,
-  downloadGcode,
-  getApiConfig,
-  getCompatibleProfiles,
-  getHealth,
-  getJob,
-  getProfileDetail,
-  nativeMeshAutoOrient,
-  nativeMeshRepair,
-  setApiConfig,
-  stageMeshSTL,
-  submitSliceJob,
-  submitStagedSliceJob,
-} from "@orca-cloud/react/lib/api";
+import { createOrcaApi, type OrcaApi } from "@orca-cloud/react/lib/api";
 import {
   arrangeObjectsOnBed,
   createPrimitiveGeometry,
@@ -63,6 +48,13 @@ import {
 } from "@orca-cloud/react/lib/storage";
 import { FILAMENT_SWATCH_PALETTE } from "@orca-cloud/react/lib/settingsSchema";
 import { generateCalibrationModel, type CalibrationId } from "@orca-cloud/react/lib/calibration";
+
+const DEFAULT_BACKEND_URL = "/api";
+
+function makeApi(baseUrl: string, token: string): OrcaApi {
+  const trimmed = token.trim();
+  return createOrcaApi({ baseUrl, headers: trimmed ? { Authorization: `Bearer ${trimmed}` } : undefined });
+}
 
 const DEFAULT_PRINTER: ProfileRef = {
   vendor: "BBL",
@@ -184,8 +176,17 @@ export function useWorkspace() {
   // Backend & Slicing State
   const [health, setHealth] = useState<BackendHealth | null>(null);
   const [backendOnline, setBackendOnline] = useState(false);
-  const [backendUrl, setBackendUrl] = useState(getApiConfig().baseUrl);
+  const [backendUrl, setBackendUrl] = useState(DEFAULT_BACKEND_URL);
   const [bearerToken, setBearerToken] = useState("");
+  const [api, setApi] = useState<OrcaApi>(() => makeApi(DEFAULT_BACKEND_URL, ""));
+  // Callbacks read the client through this ref, so a connection change reaches them without
+  // re-creating every callback.
+  const apiRef = useRef(api);
+  const connectApi = useCallback((url: string, token: string) => {
+    const next = makeApi(url, token);
+    apiRef.current = next;
+    setApi(next);
+  }, []);
   const [slicing, setSlicing] = useState(false);
   const [sliceStatusText, setSliceStatusText] = useState("");
   const [currentJob, setCurrentJob] = useState<SliceJobRecord | null>(null);
@@ -265,7 +266,7 @@ export function useWorkspace() {
   // Health polling & profile hydration
   const refreshHealth = useCallback(async () => {
     try {
-      const h = await getHealth();
+      const h = await apiRef.current.getHealth();
       setHealth(h);
       setBackendOnline(h.status === "ok");
     } catch {
@@ -296,7 +297,7 @@ export function useWorkspace() {
         setActivePlateId(saved.activePlateId || restoredPlates[0].id);
         if (saved.backendUrl) {
           setBackendUrl(saved.backendUrl);
-          setApiConfig({ baseUrl: saved.backendUrl });
+          connectApi(saved.backendUrl, "");
         }
       }
       hydrated.current = true;
@@ -330,7 +331,7 @@ export function useWorkspace() {
     let cancelled = false;
     (async () => {
       try {
-        const compat = await getCompatibleProfiles({ vendor: printer.vendor, machine: printer.name });
+        const compat = await apiRef.current.getCompatibleProfiles({ vendor: printer.vendor, machine: printer.name });
         if (cancelled) return;
         setCompatibleProfiles(compat);
         setPrinterSettings(compat.settings);
@@ -366,7 +367,7 @@ export function useWorkspace() {
       } catch {
         // Fallback to getProfileDetail if compatible endpoint unavailable
         try {
-          const detail = await getProfileDetail({ vendor: printer.vendor, kind: "machine", name: printer.name });
+          const detail = await apiRef.current.getProfileDetail({ vendor: printer.vendor, kind: "machine", name: printer.name });
           if (cancelled) return;
           setPrinterSettings(detail.settings);
           if (detail.build_volume_mm) setBuildVolume(detail.build_volume_mm);
@@ -391,7 +392,7 @@ export function useWorkspace() {
     let cancelled = false;
     (async () => {
       try {
-        const detail = await getProfileDetail({ vendor: process.vendor, kind: "process", name: process.name });
+        const detail = await apiRef.current.getProfileDetail({ vendor: process.vendor, kind: "process", name: process.name });
         if (cancelled) return;
         setProcessSettings(detail.settings);
       } catch {
@@ -430,7 +431,7 @@ export function useWorkspace() {
       const promise = (async (): Promise<string | null> => {
         try {
           const stlBytes = exportBinarySTL(pos);
-          const res = await stageMeshSTL(stlBytes);
+          const res = await apiRef.current.stageMeshSTL(stlBytes);
           stagedMeshIdsRef.current.set(pos, res.mesh_id);
           setPlates((prev) =>
             prev.map((p) =>
@@ -500,14 +501,14 @@ export function useWorkspace() {
 
   // Update backend connection settings
   const updateBackendConnection = useCallback((url: string, token: string) => {
-    const clean = url.trim() || "/api";
+    const clean = url.trim() || DEFAULT_BACKEND_URL;
     setBackendUrl(clean);
     setBearerToken(token);
-    setApiConfig({ baseUrl: clean, bearerToken: token });
+    connectApi(clean, token);
     stagedMeshIdsRef.current = new WeakMap();
     stagedMeshPromisesRef.current = new WeakMap();
     setTimeout(() => refreshHealth(), 50);
-  }, [refreshHealth]);
+  }, [connectApi, refreshHealth]);
 
   // Helper to update objects on active plate
   const updateActivePlateObjects = useCallback(
@@ -806,7 +807,7 @@ export function useWorkspace() {
     try {
       notify("Repairing mesh with native OrcaSlicer...", "info");
       const stl = exportBinarySTL(selectedObject.geometry.positions);
-      const fixed = await nativeMeshRepair(stl);
+      const fixed = await apiRef.current.nativeMeshRepair(stl);
       const geom = parseSTL(fixed.buffer as ArrayBuffer);
       updateObject(selectedObject.id, { geometry: geom });
       notify(`Mesh repaired (${geom.triangleCount.toLocaleString()} triangles)`, "success");
@@ -820,7 +821,7 @@ export function useWorkspace() {
     try {
       notify("Running native OrcaSlicer auto-orient...", "info");
       const stl = exportBinarySTL(selectedObject.geometry.positions);
-      const oriented = await nativeMeshAutoOrient(stl);
+      const oriented = await apiRef.current.nativeMeshAutoOrient(stl);
       const geom = parseSTL(oriented.buffer as ArrayBuffer);
       updateObject(selectedObject.id, { geometry: geom, rotation: [0, 0, 0] });
       notify("Auto-oriented for optimal printing", "success");
@@ -1068,7 +1069,7 @@ export function useWorkspace() {
   const exportSliced3MFFile = useCallback(async () => {
     if (!currentJob || currentJob.status !== "succeeded") return;
     try {
-      const blob = await download3mf(currentJob.id);
+      const blob = await apiRef.current.download3mf(currentJob.id);
       triggerBlobDownload(blob, `${activePlate.name.replace(/\s+/g, "_")}.gcode.3mf`);
     } catch (err) {
       notify(`Failed to download sliced 3MF: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -1079,7 +1080,7 @@ export function useWorkspace() {
     if (!currentJob || currentJob.status !== "succeeded") {
       throw new Error("Slice the active plate before sending to a printer");
     }
-    const blob = await download3mf(currentJob.id);
+    const blob = await apiRef.current.download3mf(currentJob.id);
     return new Uint8Array(await blob.arrayBuffer());
   }, [currentJob]);
 
@@ -1132,7 +1133,7 @@ export function useWorkspace() {
         placement: "preserve_xy" as const,
       };
 
-      const cfg = await createConfiguration(configPayload);
+      const cfg = await apiRef.current.createConfiguration(configPayload);
 
       // Zero-upload fast path: if meshes were already eagerly staged on import/add and there are no
       // painted faces or sub-parts requiring custom 3MF attributes, submit a tiny JSON job referencing
@@ -1154,7 +1155,7 @@ export function useWorkspace() {
         const meshIds = await Promise.all(visible.map((o) => ensureGeometryStaged(o.geometry)));
         if (meshIds.every((id): id is string => Boolean(id))) {
           setSliceStatusText("Submitting slice job...");
-          job = await submitStagedSliceJob(
+          job = await apiRef.current.submitStagedSliceJob(
             cfg.id,
             visible.map((o, idx) => ({
               mesh_id: meshIds[idx],
@@ -1182,7 +1183,7 @@ export function useWorkspace() {
         const payloadBytes = use3mf ? exportPlateTo3MF(activePlate) : exportPlateToBinarySTL(visible);
 
         setSliceStatusText("Uploading to native OrcaSlicer...");
-        job = await submitSliceJob(cfg.id, payloadBytes, use3mf ? "3mf" : "stl");
+        job = await apiRef.current.submitSliceJob(cfg.id, payloadBytes, use3mf ? "3mf" : "stl");
       }
       setCurrentJob(job);
 
@@ -1190,7 +1191,7 @@ export function useWorkspace() {
       const deadline = Date.now() + 240_000;
       while ((job.status === "queued" || job.status === "running" || job.status === "uploading") && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 350));
-        job = await getJob(job.id);
+        job = await apiRef.current.getJob(job.id);
         setCurrentJob(job);
         if (job.status === "queued") setSliceStatusText("Queued in OrcaSlicer...");
         else if (job.status === "running") setSliceStatusText("Slicing with OrcaSlicer 2.5.0...");
@@ -1201,7 +1202,7 @@ export function useWorkspace() {
       }
 
       setSliceStatusText("Parsing G-code preview...");
-      const gcodeText = await downloadGcode(job.id, 1);
+      const gcodeText = await apiRef.current.downloadGcode(job.id, 1);
       const parsed = parseGcode(gcodeText);
       setParsedGcode(parsed);
       const maxL = Math.max(0, parsed.layers.length - 1);
@@ -1462,6 +1463,7 @@ export function useWorkspace() {
   ]);
 
   return {
+    api,
     tab, setTab,
     sidebarOpen, setSidebarOpen,
     processScope, setProcessScope,

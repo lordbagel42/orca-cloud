@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Check, Search, X } from "lucide-react";
 import type { ProfileRef, ProfileSummary, VendorSummary } from "@orca-cloud/react/types";
-import { getVendors, searchProfiles } from "@orca-cloud/react/lib/api";
+import type { OrcaApi } from "@orca-cloud/react/lib/api";
 
 interface Props {
+  api: OrcaApi;
   kind: "machine" | "process" | "filament";
   current: ProfileRef;
   onSelect: (ref: ProfileRef) => void;
@@ -21,7 +22,7 @@ const QUICK_PRINTERS: ProfileRef[] = [
   { vendor: "Creality", name: "Creality K1C 0.4 nozzle" },
 ];
 
-export function ProfilePickerModal({ kind, current, onSelect, onClose }: Props) {
+export function ProfilePickerModal({ api, kind, current, onSelect, onClose }: Props) {
   const [vendors, setVendors] = useState<VendorSummary[]>([]);
   const [vendor, setVendor] = useState<string>(kind === "filament" ? "" : current.vendor);
   const [query, setQuery] = useState("");
@@ -31,16 +32,16 @@ export function ProfilePickerModal({ kind, current, onSelect, onClose }: Props) 
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    getVendors()
+    api.getVendors()
       .then((res) => setVendors(res.vendors))
       .catch(() => {});
-  }, []);
+  }, [api]);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     const t = window.setTimeout(() => {
-      searchProfiles({
+      api.searchProfiles({
         kind,
         vendor: vendor || undefined,
         q: query.trim() || undefined,
@@ -63,7 +64,7 @@ export function ProfilePickerModal({ kind, current, onSelect, onClose }: Props) 
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [kind, vendor, query, instantiableOnly]);
+  }, [api, kind, vendor, query, instantiableOnly]);
 
   const title =
     kind === "machine" ? "Select Printer Profile" : kind === "process" ? "Select Process Preset" : "Select Filament Profile";

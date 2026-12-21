@@ -1,15 +1,17 @@
 import { useEffect, useState } from "react";
 import { RotateCcw, Search, X } from "lucide-react";
 import type { FilamentSlot, OrcaSettingsMap } from "@orca-cloud/react/types";
-import { getNativeSettingsCatalog, getProfileDetail, type NativeSettingsCatalog } from "@orca-cloud/react/lib/api";
+import type { NativeSettingsCatalog, OrcaApi } from "@orca-cloud/react/lib/api";
 import { FILAMENT_EDIT_FIELDS } from "@orca-cloud/react/lib/settingsSchema";
 
 export function FilamentEditorModal({
+  api,
   slot,
   slotIndex,
   onSave,
   onClose,
 }: {
+  api: OrcaApi;
   slot: FilamentSlot;
   slotIndex: number;
   onSave: (overrides: OrcaSettingsMap) => void;
@@ -19,10 +21,10 @@ export function FilamentEditorModal({
   const [draft, setDraft] = useState<OrcaSettingsMap>({ ...slot.overrides });
 
   useEffect(() => {
-    getProfileDetail({ vendor: slot.profile.vendor, kind: "filament", name: slot.profile.name })
+    api.getProfileDetail({ vendor: slot.profile.vendor, kind: "filament", name: slot.profile.name })
       .then((d) => setBaseSettings(d.settings))
       .catch(() => {});
-  }, [slot.profile]);
+  }, [api, slot.profile]);
 
   const getVal = (key: string): string => {
     const v = draft[key] ?? baseSettings[key];
@@ -330,11 +332,13 @@ export function FlushMatrixModal({
 }
 
 export function AllNativeSettingsModal({
+  api,
   baseProcess,
   overrides,
   onSetOverride,
   onClose,
 }: {
+  api: OrcaApi;
   baseProcess: OrcaSettingsMap;
   overrides: OrcaSettingsMap;
   onSetOverride: (key: string, val: string | undefined) => void;
@@ -344,8 +348,8 @@ export function AllNativeSettingsModal({
   const [q, setQ] = useState("");
 
   useEffect(() => {
-    getNativeSettingsCatalog().then(setCatalog).catch(() => {});
-  }, []);
+    api.getNativeSettingsCatalog().then(setCatalog).catch(() => {});
+  }, [api]);
 
   const keys = catalog
     ? Object.entries(catalog.settings)

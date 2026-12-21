@@ -1187,13 +1187,13 @@ export function Viewport3D({
       return;
     }
     if (ws.tab !== "preview") return;
-    loadPrinterAssetSTL(url).then((geom) => {
+    loadPrinterAssetSTL(ws.api, url).then((geom) => {
       if (!cancelled) hotendGeomRef.current = geom;
     });
     return () => {
       cancelled = true;
     };
-  }, [ws.machineModel?.hotend_model_url, ws.tab]);
+  }, [ws.api, ws.machineModel?.hotend_model_url, ws.tab]);
 
   // Rebuild Printer Build Plate (official STL bed model + official SVG silkscreen + exclusion area + volume cage)
   useEffect(() => {
@@ -1321,8 +1321,8 @@ export function Viewport3D({
     buildPlate(null, null);
     if (bedModelUrl || bedTextureUrl) {
       Promise.all([
-        bedModelUrl ? loadPrinterAssetSTL(bedModelUrl) : Promise.resolve(null),
-        bedTextureUrl ? loadPrinterAssetSVG(bedTextureUrl) : Promise.resolve(null),
+        bedModelUrl ? loadPrinterAssetSTL(ws.api, bedModelUrl) : Promise.resolve(null),
+        bedTextureUrl ? loadPrinterAssetSVG(ws.api, bedTextureUrl) : Promise.resolve(null),
       ]).then(([stlGeom, svgImg]) => {
         buildPlate(stlGeom, svgImg);
       });
@@ -1332,6 +1332,7 @@ export function Viewport3D({
       cancelled = true;
     };
   }, [
+    ws.api,
     ws.buildVolume,
     ws.bedType,
     ws.machineModel?.bed_model_url,

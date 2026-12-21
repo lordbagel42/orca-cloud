@@ -813,6 +813,7 @@ export function LeftSidebar({
       {/* MODALS */}
       {picker && (
         <ProfilePickerModal
+          api={ws.api}
           kind={picker.kind}
           current={
             picker.kind === "machine"
@@ -848,6 +849,7 @@ export function LeftSidebar({
 
       {editingFilamentId && editingSlotIndex >= 0 && (
         <FilamentEditorModal
+          api={ws.api}
           slot={ws.filaments[editingSlotIndex]}
           slotIndex={editingSlotIndex}
           onSave={(ov) => ws.updateFilamentSlot(editingFilamentId, { overrides: ov })}
@@ -866,6 +868,7 @@ export function LeftSidebar({
 
       {allKeysOpen && (
         <AllNativeSettingsModal
+          api={ws.api}
           baseProcess={ws.processSettings}
           overrides={activeOverrides}
           onSetOverride={(k, v) => ws.setSettingValue(k, v)}

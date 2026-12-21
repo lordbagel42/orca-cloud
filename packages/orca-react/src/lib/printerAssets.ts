@@ -1,33 +1,17 @@
 import * as THREE from "three";
 import { parseSTL } from "./geometry";
-import { getApiConfig } from "./api";
+import type { OrcaApi } from "./api";
 
 const stlCache = new Map<string, Promise<THREE.BufferGeometry | null>>();
 const svgImageCache = new Map<string, Promise<HTMLImageElement | null>>();
 
-function candidateUrls(assetUrl: string): string[] {
-  const urls: string[] = [];
-  const base = getApiConfig().baseUrl.replace(/\/+$/, "");
-  if (assetUrl.startsWith("/v2/assets/")) {
-    urls.push(`${base}${assetUrl}`);
-    // Static fallback in web/public/assets/<vendor>/<file>
-    urls.push(`/assets/${assetUrl.slice("/v2/assets/".length)}`);
-  } else {
-    urls.push(assetUrl);
+async function fetchAsset(api: OrcaApi, assetUrl: string): Promise<Response | null> {
+  try {
+    const resp = assetUrl.startsWith("/v2/assets/") ? await api.getAsset(assetUrl) : await fetch(assetUrl);
+    return resp.ok ? resp : null;
+  } catch {
+    return null;
   }
-  return urls;
-}
-
-async function fetchFirstOk(urls: string[]): Promise<Response | null> {
-  for (const url of urls) {
-    try {
-      const resp = await fetch(url);
-      if (resp.ok) return resp;
-    } catch {
-      // try next candidate
-    }
-  }
-  return null;
 }
 
 function parseRawSTLToBufferGeometry(buffer: ArrayBuffer): THREE.BufferGeometry | null {
@@ -101,18 +85,19 @@ function parseRawSTLToBufferGeometry(buffer: ArrayBuffer): THREE.BufferGeometry 
  * preserving its exact native OrcaSlicer bed/nozzle coordinates (no auto-centering).
  * Returns a shared THREE.BufferGeometry — callers should not dispose it.
  */
-export function loadPrinterAssetSTL(assetUrl: string): Promise<THREE.BufferGeometry | null> {
-  const existing = stlCache.get(assetUrl);
+export function loadPrinterAssetSTL(api: OrcaApi, assetUrl: string): Promise<THREE.BufferGeometry | null> {
+  const cacheKey = api.url(assetUrl);
+  const existing = stlCache.get(cacheKey);
   if (existing) return existing;
 
   const task = (async () => {
-    const resp = await fetchFirstOk(candidateUrls(assetUrl));
+    const resp = await fetchAsset(api, assetUrl);
     if (!resp) return null;
     const buf = await resp.arrayBuffer();
     return parseRawSTLToBufferGeometry(buf);
   })();
 
-  stlCache.set(assetUrl, task);
+  stlCache.set(cacheKey, task);
   return task;
 }
 
@@ -120,12 +105,13 @@ export function loadPrinterAssetSTL(assetUrl: string): Promise<THREE.BufferGeome
  * Loads and caches an official printer bed SVG texture (e.g. bbl-3dp-logo.svg) as an HTMLImageElement
  * ready to composite onto the bed surface canvas.
  */
-export function loadPrinterAssetSVG(assetUrl: string): Promise<HTMLImageElement | null> {
-  const existing = svgImageCache.get(assetUrl);
+export function loadPrinterAssetSVG(api: OrcaApi, assetUrl: string): Promise<HTMLImageElement | null> {
+  const cacheKey = api.url(assetUrl);
+  const existing = svgImageCache.get(cacheKey);
   if (existing) return existing;
 
   const task = (async () => {
-    const resp = await fetchFirstOk(candidateUrls(assetUrl));
+    const resp = await fetchAsset(api, assetUrl);
     if (!resp) return null;
     const svgText = await resp.text();
     if (!svgText.includes("<svg")) return null;
@@ -146,6 +132,6 @@ export function loadPrinterAssetSVG(assetUrl: string): Promise<HTMLImageElement 
     }
   })();
 
-  svgImageCache.set(assetUrl, task);
+  svgImageCache.set(cacheKey, task);
   return task;
 }
