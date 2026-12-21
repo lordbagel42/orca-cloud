@@ -19,6 +19,23 @@ describe("OrcaSession", () => {
     cssVar.dispose();
   });
 
+  it("stages a mesh the server rejects once in the background, not in a loop", async () => {
+    const { calls, fetchImpl } = fakeBackend();
+    const rejecting = (async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith("/v2/meshes")
+        ? (calls.push("POST /api/v2/meshes"), new Response(JSON.stringify({ error: "Mesh has no volume" }), { status: 422 }))
+        : fetchImpl(input, init)) as typeof fetch;
+    session = new OrcaSession({ persistence: false, fetch: rejecting });
+    const s = session;
+    s.start();
+    await vi.waitFor(() => expect(s.getState().health?.capabilities?.staged_meshes).toBe(true));
+
+    s.addPrimitive("cube", 20);
+    await vi.waitFor(() => expect(s.getState().plates[0].objects[0].meshSyncState).toBe("local"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls.filter((c) => c === "POST /api/v2/meshes")).toHaveLength(1);
+  });
+
   it("edits, changes printers and slices without React or a DOM", async () => {
     const idb = { open: vi.fn() };
     vi.stubGlobal("indexedDB", idb);
