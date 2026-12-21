@@ -524,17 +524,27 @@ export function useWorkspace({ config, rootRef, session: sessionOptions, callbac
    * Whether a key event is meant for this instance: focus is inside its root, or focus is on the
    * page body and this is the only instance on the page. Off when `features.shortcuts` is false.
    */
-  const acceptsShortcut = useCallback(
-    (e: KeyboardEvent) => {
+  const owns = useCallback(
+    (target: EventTarget | Element | null) => {
       const root = rootRef.current;
-      if (!configRef.current.shortcuts || !root) return false;
-      const target = e.target instanceof Node ? e.target : document.activeElement;
-      if (target && target !== document.body && target !== document.documentElement && target !== document) {
+      if (!root) return false;
+      if (target instanceof Node && target !== document.body && target !== document.documentElement && target !== document) {
         return root.contains(target);
       }
       return mountedRoots.size === 1 && mountedRoots.has(root);
     },
     [rootRef]
+  );
+
+  /** Whether a key or pointer event belongs to this instance, by the same rule as its shortcuts. */
+  const ownsEvent = useCallback((e: Event) => owns(e.target instanceof Node ? e.target : document.activeElement), [owns]);
+
+  /** Whether this instance has the page's focus, for input that has no target, such as a 3D mouse. */
+  const hasFocus = useCallback(() => owns(document.activeElement), [owns]);
+
+  const acceptsShortcut = useCallback(
+    (e: KeyboardEvent) => configRef.current.shortcuts && ownsEvent(e),
+    [ownsEvent]
   );
 
   useEffect(() => {
@@ -552,6 +562,8 @@ export function useWorkspace({ config, rootRef, session: sessionOptions, callbac
   }, []);
 
   return {
+    ownsEvent,
+    hasFocus,
     api: state.api,
     tab, setTab,
     sidebarOpen, setSidebarOpen,

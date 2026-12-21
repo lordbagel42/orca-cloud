@@ -158,7 +158,7 @@ export function OrcaSlicer(props: OrcaSlicerProps) {
             )}
           </main>
 
-          {ws.shortcutsOpen && <ShortcutsModal onClose={() => ws.setShortcutsOpen(false)} />}
+          {ws.shortcutsOpen && <ShortcutsModal onClose={() => ws.setShortcutsOpen(false)} ownsEvent={ws.ownsEvent} />}
 
           {props.children}
 

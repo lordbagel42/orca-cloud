@@ -854,6 +854,8 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
 
     const savedViews: Array<{ position: THREE.Vector3; quaternion: THREE.Quaternion; target: THREE.Vector3 } | undefined> = [];
     const runSpaceMouseAction = (action: SpaceMouseAction, heldMs = 0) => {
+      // With several slicers on a page, the 3D mouse drives only the one that has focus.
+      if (!wsRef.current.hasFocus()) return;
       switch (action.type) {
         case "view":
           wsRef.current.requestCameraPreset(action.view);
@@ -1099,7 +1101,7 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
       const smEvents = spaceMouse.drain(dt);
       if (navlib.state === "connected") {
         if (driverMoving) navlib.frame(now);
-      } else if (smEvents.length > 0) {
+      } else if (smEvents.length > 0 && wsRef.current.hasFocus()) {
         const modes = smModesRef.current;
         let events = smEvents.filter((e) => !(e.kind === "rotation" ? modes.rotation : modes.panzoom));
         if (modes.dominant) events = dominantAxisOnly(events);
@@ -1822,7 +1824,7 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && wsRef.current.ownsEvent(e)) {
         setCtxMenu(null);
         setSubmenu(null);
       }

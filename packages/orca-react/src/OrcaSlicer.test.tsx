@@ -143,5 +143,19 @@ describe("<OrcaSlicer>", () => {
     });
     expect(b.querySelector('[aria-label="Keyboard Shortcuts"]')).not.toBeNull();
     expect(a.querySelector('[aria-label="Keyboard Shortcuts"]')).toBeNull();
+
+    // With both dialogs open, Escape inside B closes only B's dialog.
+    const rootA = a.querySelector<HTMLElement>(".orca-slicer")!;
+    act(() => {
+      rootA.focus();
+      rootA.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
+    });
+    expect(a.querySelector('[aria-label="Keyboard Shortcuts"]')).not.toBeNull();
+    act(() => {
+      rootB.focus();
+      rootB.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(b.querySelector('[aria-label="Keyboard Shortcuts"]')).toBeNull();
+    expect(a.querySelector('[aria-label="Keyboard Shortcuts"]')).not.toBeNull();
   });
 });
