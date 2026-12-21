@@ -1,0 +1,15 @@
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+/* The app gives <OrcaSlicer> the whole viewport; the slicer's own styles come from @orca-cloud/react. */
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #0e1013;
+}

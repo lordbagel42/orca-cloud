@@ -1,31 +1,33 @@
 # Orca Cloud — Native OrcaSlicer Web UI & HTTP API
 
-Full-parity browser workspace (**Prepare**, **Preview**, **Device**, and **Calibration**, no accounts) backed by the unmodified official **OrcaSlicer v2.5.0** engine behind a bounded Python HTTP API.
+Full-parity browser workspace (**Prepare**, **Preview**, **Device**, and **Calibration**, no accounts) backed by the unmodified official **OrcaSlicer v2.5.0** engine behind a bounded HTTP API on Bun.
 
-- Web UI (`web/`): React 19, TypeScript, Vite, Three.js, self-hosted Geist & Geist Mono, IndexedDB local autosave.
-- Native Engine API (`backend/`): Python 3 standard-library-only service (`backend/server.py`, `backend/configuration.py`, `backend/catalog.json.gz`) bundling all **72 vendors & 14,275 official OrcaSlicer 2.5.0 profiles**, STL & 3MF multi-object/multi-filament slicing, native mesh repair/auto-orient/inspect, and optional no-account mode (`AUTH_MODE=none`).
+- Web UI (`apps/web/`): React 19, TypeScript, Vite, Three.js, self-hosted Geist & Geist Mono, IndexedDB local autosave.
+- Embeddable library (`packages/orca-react/`, package `@orca-cloud/react`): the workspace as a configurable `<OrcaSlicer>` React component that other apps embed, plus the framework-free session, API client, geometry, G-code, 3MF and toolpath code. The web UI renders through it. See [packages/orca-react/README.md](packages/orca-react/README.md).
+- Native Engine API (`apps/server/`, package `orca-cloud-server`): a TypeScript service on Bun with Hono routes (`apps/server/src/`, profile data in `apps/server/catalog.json.gz`) bundling all **72 vendors & 14,275 official OrcaSlicer 2.5.0 profiles**, STL & 3MF multi-object/multi-filament slicing, native mesh repair/auto-orient/inspect, and optional no-account mode (`AUTH_MODE=none`).
 - Live: https://orca.bagelindustries.com serves the web UI and the API (`/healthz`, `/openapi.json`, `/v1/presets`, `/v2/profiles`, `/v2/settings`), all on Vercel.
 
 ## Run locally (Web UI + Native Backend)
 
-Start the native backend (no accounts or API key needed in local mode):
+Start the native backend (no accounts or API key needed in local mode). It needs Bun and OrcaSlicer 2.5.0; set `ORCA_BIN` to OrcaSlicer's extracted `AppRun` when it is not at `/opt/orca/AppRun`:
 
 ```sh
-DATA_DIR=/tmp/orca-data AUTH_MODE=none HTTP_BIND=127.0.0.1:8080 python3 backend/server.py
+pnpm install
+ORCA_BIN=/path/to/squashfs-root/AppRun DATA_DIR=/tmp/orca-data AUTH_MODE=none HTTP_BIND=127.0.0.1:8080 pnpm server:dev
 ```
 
 Start the browser workspace:
 
 ```sh
-pnpm --dir web install
+pnpm install
 pnpm web:dev
 ```
 
-Or serve the production bundle directly from the backend (`STATIC_DIR=web/dist`):
+Or serve the production bundle directly from the backend (`STATIC_DIR=apps/web/dist`):
 
 ```sh
 pnpm web:build
-STATIC_DIR=web/dist DATA_DIR=/tmp/orca-data AUTH_MODE=none HTTP_BIND=0.0.0.0:8080 python3 backend/server.py
+STATIC_DIR=apps/web/dist DATA_DIR=/tmp/orca-data AUTH_MODE=none HTTP_BIND=0.0.0.0:8080 bun apps/server/src/server.ts
 ```
 
 The engine is the unmodified official [OrcaSlicer v2.5.0 release](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.0). Its [source](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.5.0) and [AGPL-3.0 license](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.0/LICENSE.txt) remain upstream; this wrapper does not claim ownership of OrcaSlicer or its printer profiles.
@@ -34,15 +36,45 @@ The engine is the unmodified official [OrcaSlicer v2.5.0 release](https://github
 
 Everything runs in the Vercel project `orca-cloud` (team `raygen`), which serves https://orca.bagelindustries.com and https://orca-cloud.vercel.app. The root `vercel.json` defines two services and the public routes:
 
-- `web`: the Vite build of `web/`, served from Vercel's CDN with a single-page-app fallback.
-- `backend`: the `backend/` Dockerfile on Vercel's Container Runtime. It serves `/healthz`, `/openapi.json`, `/v1/*` and `/v2/*` with bearer keys, and `/api/*` without a key for the browser workspace (`OPEN_WEB_API=1`).
+- `web`: the Vite build of `apps/web/`, served from Vercel's CDN with a single-page-app fallback.
+- `backend`: the `apps/server/` Dockerfile on Vercel's Container Runtime. It serves `/healthz`, `/openapi.json`, `/v1/*` and `/v2/*` with bearer keys, and `/api/*` without a key for the browser workspace (`OPEN_WEB_API=1`).
 - `/bambu-api/v1/*` is rewritten to bambu-api at https://bambuapi.raygen.dev for the paths the web UI uses.
 
 Deploy from the repository root with `vercel deploy --prod`. The project's environment variables are `PORT=8080`, `HTTP_BIND=0.0.0.0:8080`, `DATA_DIR=/tmp/data`, `OPEN_WEB_API=1`, `ORCA_API_KEY`, `ORCA_API_KEY_SHA256`, and `BLOB_READ_WRITE_TOKEN`, which the connected Blob store `orca-cloud-jobs` provides. `ORCA_API_KEY_SHA256` lists SHA-256 digests of further accepted keys; it holds the digest of the Infisical key that the Executor app and existing clients use, so that key never had to be copied into Vercel.
 
-Vercel may serve each request from a different instance and stops idle instances after five minutes, so with `BLOB_READ_WRITE_TOKEN` set the backend keeps jobs, configurations, staged meshes and outputs in the private Blob store (`backend/blobstore.py`) instead of only on local disk. Each instance slices on its own background worker. Without the token, as in local runs, everything stays on disk.
+Vercel may serve each request from a different instance and stops idle instances after five minutes, so with `BLOB_READ_WRITE_TOKEN` set the backend keeps jobs, configurations, staged meshes and outputs in the private Blob store (`apps/server/src/blobstore.ts`, through `@vercel/blob`) instead of only on local disk. Each instance slices on its own background worker. Without the token, as in local runs, everything stays on disk.
 
 Vercel rejects request bodies over 4.5 MB before they reach the backend. Clients upload larger models straight to the Blob store instead: `POST /v2/uploads` returns a single-file `upload_url` and `headers` valid for 15 minutes, the client PUTs the file there, and then sends the usual request with `?upload=<id>` and no body, keeping its `Content-Type`. Every endpoint that takes a model accepts `upload`. The web UI, the Node client and the Executor app do this for files over 4 MiB and fall back to a request body when the backend has no Blob store. The Hobby plan gives each instance 2 GB of memory and one vCPU.
+
+## API keys and host apps (orca.hackclub.dev)
+
+The API-only deployment for Hack Club apps sets `REQUIRE_KEY_EVERYWHERE=1` (every route but `/healthz` needs a key, no `/api` alias), `DIRECT_API=0` (no fixed-preset `POST /v1/jobs?preset=…`) and connects a Vercel Global Config store (`EDGE_CONFIG` or `GLOBAL_CONFIG`) whose item `keys` lists accepted keys by SHA-256 digest. Each key gets its own jobs, configurations and limits; see [apps/server/README.md](apps/server/README.md#access-control). Without these variables the server behaves as before.
+
+Create one key per host app; it is printed once:
+
+```sh
+export VERCEL_TOKEN=… EDGE_CONFIG_ID=ecfg_… VERCEL_TEAM_ID=team_…
+pnpm keys create my-app
+pnpm keys list
+pnpm keys revoke my-app   # refused within 10 s
+pnpm keys delete my-app
+```
+
+Browsers never hold the key. The host app forwards the library's requests from a server route with `createOrcaForwarder` (`packages/orca-react/src/forward.ts`), and the library uses that route as its API base (`/orca`):
+
+```ts
+// app/orca/[...path]/route.ts (Next.js); any Request => Response server works the same way.
+import { createOrcaForwarder } from "@orca-cloud/react/forward";
+
+const forward = createOrcaForwarder({ target: "https://orca.hackclub.dev", apiKey: process.env.ORCA_API_KEY!, prefix: "/orca" });
+export { forward as GET, forward as POST, forward as DELETE };
+```
+
+It forwards only `/healthz`, `/v1/jobs…` and `/v2/…` (anything else is 404), streams bodies both ways, adds `Authorization: Bearer <apiKey>`, and drops the browser's cookies and Authorization header. `/v2/uploads` keeps working: the browser PUTs large models straight to the absolute Blob upload URL it returns.
+
+The page then renders `<OrcaSlicer api={{ baseUrl: "/orca" }} />` with whichever features it wants; [packages/orca-react/README.md](packages/orca-react/README.md) lists the props, slots and styling.
+
+[examples/embed](examples/embed) is a complete host app: a page with a restricted slicer and a Bun server that serves it and forwards `/orca` with its key.
 
 ## Device tab
 
@@ -109,7 +141,7 @@ Matching an export establishes that Orca loaded a value, **not that it affected 
 
 ## HTTP contract
 
-Health, OpenAPI, preset, profile and setting discovery are public. All job requests require `Authorization: Bearer <key>`. Treat the key as full access to this single-owner service, including its retained models/results. Never put it in URLs or commit it to source control.
+Health, OpenAPI, preset, profile and setting discovery are public (on deployments with `REQUIRE_KEY_EVERYWHERE=1`, only `/healthz`). All job requests require `Authorization: Bearer <key>`. Treat the key as full access to this single-owner service, including its retained models/results. Never put it in URLs or commit it to source control.
 
 Create a job with a **raw STL body**, not JSON or multipart form data:
 
@@ -123,13 +155,13 @@ curl --fail-with-body \
 
 A successful upload returns HTTP 202 with `id`, `status`, `status_url`, and `output_url`. Poll `GET /v1/jobs/{id}` until the status is `succeeded` or `failed`. Then download `GET /v1/jobs/{id}/gcode` with the same bearer header. Download before success returns HTTP 409. Keep the returned job ID if a later request fails; repeat reads, not the original upload.
 
-Limits: 20 MiB per STL upload (larger than 4 MiB through `/v2/uploads`), 64 MiB per output, one running job, four waiting jobs, five minutes per slicing process, and 24-hour result retention. At most sixteen jobs are retained; queue or retained-job saturation returns HTTP 429 rather than unbounded background work. Download results before expiry, then use authenticated `DELETE /v1/jobs/{id}` to remove terminal jobs and free capacity. The queue and running limit apply per Vercel instance; job records and outputs are shared through the Blob store.
+Limits: 20 MiB per STL upload (larger than 4 MiB through `/v2/uploads`), 64 MiB per output, one running job, four waiting jobs, five minutes per slicing process, and 24-hour result retention. At most sixteen jobs are retained; these limits apply per key (env keys share one), and queue or retained-job saturation returns HTTP 429 rather than unbounded background work. Download results before expiry, then use authenticated `DELETE /v1/jobs/{id}` to remove terminal jobs and free capacity. The queue and running limit apply per Vercel instance; job records and outputs are shared through the Blob store.
 
 ## Executor and other agents
 
 The **Orca Slicer** Executor app is installed as `orca-slicer`, with the existing managed Infisical account linked. It resolves only the dedicated slicing key server-side from project `923d970a-8e38-48f5-8c38-e7197c1ce36c`, environment `prod`, path `/orca-slicer`, secret `ORCA_API_KEY`. The key is never a tool argument, result, or source-code literal. The linked machine identity retains its existing secret-store permissions; the app code fixes the one secret it reads.
 
-Most agents only need `slice`: it takes an STL (`sourceUrl` or `stlBase64`), the printer as people name it, and optional `nozzle`, `process`, `filament`, setting `overrides` and `bed_type`. It matches the names against the printer's compatible Orca profiles, routes each override to the section that defines it (`sections.ts`, regenerated with `python3 executor/gen_sections.py`), waits for the slice, and returns a short summary with `file_url`, the sliced `.gcode.3mf`. Pass that URL to bambu-api's MCP `print_file` to print it on a Bambu printer. Ambiguous names fail with the exact choices. `sliceStatus` re-reads a job.
+Most agents only need `slice`: it takes an STL (`sourceUrl` or `stlBase64`), the printer as people name it, and optional `nozzle`, `process`, `filament`, setting `overrides` and `bed_type`. It matches the names against the printer's compatible Orca profiles, routes each override to the section that defines it (`sections.ts`, regenerated with `bun executor/gen_sections.ts`), waits for the slice, and returns a short summary with `file_url`, the sliced `.gcode.3mf`. Pass that URL to bambu-api's MCP `print_file` to print it on a Bambu printer. Ambiguous names fail with the exact choices. `sliceStatus` re-reads a job.
 
 Configurable tools are `profiles`, `settings`, `resolveConfiguration`, `createConfiguration`, `getConfiguration`, `deleteConfiguration`, and `createConfiguredJob`. They return `{ok,http_status,data}`, preserving structured backend validation errors such as HTTP 422. `resolveConfiguration` and `createConfiguration` take `{configuration: <the native configuration object>}`; use `data.id` as `configurationId` for `createConfiguredJob`.
 
@@ -160,6 +192,7 @@ The URL-based Executor example above also passed after redeployment: 364,709 byt
 ```sh
 node --check client/slice.mjs
 node --test client/*.test.mjs
+ORCA_BIN=/path/to/squashfs-root/AppRun pnpm server:test
 ```
 
-The client tests exercise its HTTP contract with fake responses. They do not prove the native slicer or the deployed host works; that needs a real STL upload and inspection of downloaded G-code.
+The client tests exercise its HTTP contract with fake responses. `pnpm server:test` starts the Bun server against the real OrcaSlicer and slices, repairs and inspects test models. They do not prove the native slicer or the deployed host works; that needs a real STL upload and inspection of downloaded G-code.

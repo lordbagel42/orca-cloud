@@ -4,9 +4,9 @@ node_modules/
 *.gcode.3mf
 .env
 *.token
-__pycache__/
-*.pyc
-web/dist/
+apps/web/dist/
 
 .vercel/
 .env*.local
+packages/orca-react/dist/
+examples/embed/dist/
