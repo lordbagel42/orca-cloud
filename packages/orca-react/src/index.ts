@@ -1,4 +1,4 @@
-// The embeddable Orca workspace. Import the stylesheet once as well: "@orca-cloud/react/styles.css".
+// The embeddable Orca workspace. Import the stylesheet once as well: "@lordbagel42/orca-react/styles.css".
 export { OrcaSlicer } from "./OrcaSlicer";
 export { useOrcaSlicer } from "./context";
 export type { OrcaExtraTab, OrcaSlicerProps, OrcaSlot, OrcaTheme } from "./context";

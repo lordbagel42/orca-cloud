@@ -1,5 +1,5 @@
 import path from "node:path";
-import { createOrcaForwarder } from "@orca-cloud/react/forward";
+import { createOrcaForwarder } from "@lordbagel42/orca-react/forward";
 
 // The host app's server: it serves the built page and forwards /orca/* to the Orca API with its key.
 // The key stays here; the browser never sees it.

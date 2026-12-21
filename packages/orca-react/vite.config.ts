@@ -8,7 +8,7 @@ import react from "@vitejs/plugin-react";
 // app's bundler resolves a single copy of each.
 const src = (file: string) => fileURLToPath(new URL(`./src/${file}`, import.meta.url));
 const entries: Record<string, string> = { index: src("index.ts"), session: src("session.ts") };
-// The server-side forwarder ships as "@orca-cloud/react/forward" when it is present.
+// The server-side forwarder ships as "@lordbagel42/orca-react/forward" when it is present.
 if (fs.existsSync(src("forward.ts"))) entries.forward = src("forward.ts");
 
 const external = ["react", "react-dom", "three", "lucide-react", "fflate"];

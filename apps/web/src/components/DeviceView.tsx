@@ -18,7 +18,7 @@ import {
   Video,
   VideoOff,
 } from "lucide-react";
-import type { WorkspaceAPI } from "@orca-cloud/react";
+import type { WorkspaceAPI } from "@lordbagel42/orca-react";
 import type { BambuCloudAPI } from "../store/useBambuCloud";
 import type { DevicesAPI } from "../store/useDevices";
 import type { DeviceCamera, DeviceDriver, DeviceSnapshot, LocalDeviceConfig } from "../lib/devices/types";
