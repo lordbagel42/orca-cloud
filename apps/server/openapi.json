@@ -3,7 +3,7 @@
   "info": {
     "title": "Native OrcaSlicer Job API",
     "version": "2.1.0",
-    "description": "Slice STL and 3MF models in millimeters using native OrcaSlicer 2.5.0 with full official profile catalog (72 vendors, 14,275 profiles), multi-filament support, preserve_xy placement, and native mesh utilities. Never connects to or operates printers. Send Authorization: Bearer <key>. Routes marked security: [] are public unless the deployment sets REQUIRE_KEY_EVERYWHERE=1; then every route but /healthz needs the key, and the served document drops those markers. Jobs and configurations are visible only to the key that created them."
+    "description": "Slice STL and 3MF models in millimeters using native OrcaSlicer 2.5.0 with full official profile catalog (72 vendors, 14,275 profiles), multi-filament support, preserve_xy placement, and native mesh utilities. Never connects to or operates printers. Send `Authorization: Bearer <key>`. Routes marked security: [] are public unless the deployment sets REQUIRE_KEY_EVERYWHERE=1; then every route but /healthz and the API reference (GET / and /openapi.json) needs the key, and the served document drops those markers. Jobs and configurations are visible only to the key that created them."
   },
   "servers": [{ "url": "https://orca.bagelindustries.com" }],
   "security": [{ "bearerAuth": [] }],

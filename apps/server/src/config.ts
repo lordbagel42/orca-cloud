@@ -22,6 +22,8 @@ export const OPEN_WEB_API = env.OPEN_WEB_API === "1";
 export const REQUIRE_KEY_EVERYWHERE = env.REQUIRE_KEY_EVERYWHERE === "1";
 // DIRECT_API=0 turns off what only direct callers use: the fixed-preset POST /v1/jobs?preset=.
 export const DIRECT_API = env.DIRECT_API !== "0";
+// Markdown shown at the top of the API reference (GET /), such as how to get a key.
+export const API_DOCS_NOTICE = strip(env.API_DOCS_NOTICE ?? "");
 // Vercel Global Config (formerly Edge Config) connection string; its item "keys" lists more
 // accepted keys by SHA-256 digest (src/apikeys.ts, scripts/keys.ts).
 export const GLOBAL_CONFIG = strip(env.GLOBAL_CONFIG || env.EDGE_CONFIG || "");
