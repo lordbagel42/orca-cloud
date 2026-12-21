@@ -1,12 +1,18 @@
-import { StrictMode } from "react";
+/// <reference types="vite/client" />
+import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import "@orca-cloud/react/styles.css";
 import "./styles.css";
 import "./device.css";
 import { App } from "./App";
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>
-);
+function render(node: ReactNode) {
+  createRoot(document.getElementById("root")!).render(<StrictMode>{node}</StrictMode>);
+}
+
+// Dev-only example of embedding the library: two instances in a host page (left out of production builds).
+if (import.meta.env.DEV && location.pathname === "/embed-demo") {
+  void import("./dev/EmbedDemo").then(({ EmbedDemo }) => render(<EmbedDemo />));
+} else {
+  render(<App />);
+}
