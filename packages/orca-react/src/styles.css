@@ -1181,7 +1181,7 @@
 .orca-slicer .modal-panel {
   width: 100%;
   max-width: 680px;
-  max-height: min(82%, 720px);
+  max-height: min(82vh, 720px, 100%);
   background: var(--bg-panel);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-xl);
@@ -1775,7 +1775,7 @@
     padding: 10px;
   }
   .orca-slicer .modal-panel {
-    max-height: 88%;
+    max-height: min(88dvh, 100%);
   }
   .orca-slicer .calibration-view {
     padding: 14px 12px;
