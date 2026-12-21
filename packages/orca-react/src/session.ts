@@ -15,7 +15,7 @@ import type {
   SubPart,
   SubPartType,
 } from "./types";
-import { createOrcaApi, type OrcaApi } from "./lib/api";
+import { createOrcaApi, type OrcaApi, type OrcaApiOptions } from "./lib/api";
 import {
   arrangeObjectsOnBed,
   createPrimitiveGeometry,
@@ -129,8 +129,16 @@ export interface OrcaSessionOptions {
     load: () => Promise<PersistedWorkspace | null>;
     save: (data: PersistedWorkspace) => Promise<void>;
   };
+  /** Where the slicing API is mounted, such as "/orca" for an app's own forwarding route. Defaults to "/api". */
+  baseUrl?: string;
   /** Replaces the global fetch for API requests. */
   fetch?: typeof fetch;
+  /** Extra headers sent with every API request. */
+  headers?: OrcaApiOptions["headers"];
+  /** Profiles a new project starts with. A printer without a process or filament gets that printer's defaults. */
+  defaults?: { printer?: ProfileRef; process?: ProfileRef; filament?: ProfileRef };
+  /** Process settings forced onto every slice; `setSettingValue` ignores these keys. */
+  lockedProcessSettings?: OrcaSettingsMap;
   /** Receives every user-facing message, such as to show it as a toast. */
   onNotify?: (message: string, kind: OrcaNoticeKind) => void;
   /** Called right before a finished slice's G-code becomes `parsedGcode`. */
@@ -161,11 +169,11 @@ function makeDefaultPlate(): Plate {
   };
 }
 
-function makeDefaultFilaments(): FilamentSlot[] {
+function makeDefaultFilaments(filament: ProfileRef = DEFAULT_FILAMENT): FilamentSlot[] {
   return [
     {
       id: "fil-1",
-      profile: { ...DEFAULT_FILAMENT },
+      profile: { ...filament },
       color: "#22c55e",
       overrides: {},
     },
@@ -181,12 +189,17 @@ export class OrcaSession {
   private listeners = new Set<() => void>();
   private readonly persistence: false | { load: () => Promise<PersistedWorkspace | null>; save: (data: PersistedWorkspace) => Promise<void> };
   private readonly fetchImpl?: typeof fetch;
+  private readonly headers?: OrcaApiOptions["headers"];
+  private readonly baseUrl: string;
+  private readonly defaults: { printer: ProfileRef; process: ProfileRef };
+  private lockedProcessSettings: OrcaSettingsMap;
   private readonly onNotify?: OrcaSessionOptions["onNotify"];
   private readonly onSliced?: OrcaSessionOptions["onSliced"];
 
   private undoStack: HistorySnapshot[] = [];
   private redoStack: HistorySnapshot[] = [];
-  private autoApplyDefaults = false;
+  // After a printer change, which of its default profiles the next printer load applies.
+  private autoApplyDefaults: false | { process: boolean; filament: boolean } = false;
   private hydrated = false;
   // Eager background STL staging into native OrcaSlicer (/v2/meshes) keyed by geometry positions array
   private stagedMeshPromises = new WeakMap<Float32Array, Promise<string | null>>();
@@ -205,23 +218,33 @@ export class OrcaSession {
 
   constructor(options: OrcaSessionOptions = {}) {
     this.persistence =
-      options.persistence === undefined ? { load: loadWorkspaceLocal, save: saveWorkspaceLocal } : options.persistence;
+      options.persistence === undefined
+        ? { load: () => loadWorkspaceLocal(), save: (data) => saveWorkspaceLocal(data) }
+        : options.persistence;
     this.fetchImpl = options.fetch;
+    this.headers = options.headers;
+    this.baseUrl = options.baseUrl?.trim() || DEFAULT_BACKEND_URL;
+    this.lockedProcessSettings = options.lockedProcessSettings ?? {};
     this.onNotify = options.onNotify;
     this.onSliced = options.onSliced;
+    const defaults = options.defaults ?? {};
+    this.defaults = { printer: defaults.printer ?? DEFAULT_PRINTER, process: defaults.process ?? DEFAULT_PROCESS };
+    if (defaults.printer && (!defaults.process || !defaults.filament)) {
+      this.autoApplyDefaults = { process: !defaults.process, filament: !defaults.filament };
+    }
     this.state = {
-      printer: DEFAULT_PRINTER,
+      printer: this.defaults.printer,
       printerSettings: {},
       printerOverrides: {},
       buildVolume: [180, 180, 180],
       bedExcludeArea: [],
-      machineModel: DEFAULT_A1M_MODEL,
+      machineModel: defaults.printer ? null : DEFAULT_A1M_MODEL,
       compatibleProfiles: null,
-      process: DEFAULT_PROCESS,
+      process: this.defaults.process,
       processSettings: {},
       processOverrides: {},
       bedType: "Textured PEI Plate",
-      filaments: makeDefaultFilaments(),
+      filaments: makeDefaultFilaments(defaults.filament),
       flushMatrix: [[0]],
       plates: [makeDefaultPlate()],
       activePlateId: "plate-1",
@@ -231,9 +254,9 @@ export class OrcaSession {
       canRedo: false,
       health: null,
       backendOnline: false,
-      backendUrl: DEFAULT_BACKEND_URL,
+      backendUrl: this.baseUrl,
       bearerToken: "",
-      api: this.makeApi(DEFAULT_BACKEND_URL, ""),
+      api: this.makeApi(this.baseUrl, ""),
       slicing: false,
       sliceStatusText: "",
       currentJob: null,
@@ -283,10 +306,17 @@ export class OrcaSession {
 
   private makeApi(baseUrl: string, token: string): OrcaApi {
     const trimmed = token.trim();
+    const extra = this.headers;
     return createOrcaApi({
       baseUrl,
       fetch: this.fetchImpl,
-      headers: trimmed ? { Authorization: `Bearer ${trimmed}` } : undefined,
+      headers:
+        extra || trimmed
+          ? () => ({
+              ...(typeof extra === "function" ? extra() : extra),
+              ...(trimmed ? { Authorization: `Bearer ${trimmed}` } : {}),
+            })
+          : undefined,
     });
   }
 
@@ -336,11 +366,13 @@ export class OrcaSession {
     if (generation !== this.generation) return;
     this.hydrated = true;
     if (saved && saved.plates?.length) {
+      // A saved project keeps its own profiles instead of the configured defaults.
+      this.autoApplyDefaults = false;
       const restoredPlates = deserializePlates(saved.plates);
       const patch: Partial<OrcaSessionState> = {
-        printer: saved.printer || DEFAULT_PRINTER,
+        printer: saved.printer || this.defaults.printer,
         printerOverrides: saved.printerOverrides || {},
-        process: saved.process || DEFAULT_PROCESS,
+        process: saved.process || this.defaults.process,
         processOverrides: saved.processOverrides || {},
         bedType: saved.bedType || "Textured PEI Plate",
         plates: restoredPlates,
@@ -396,9 +428,12 @@ export class OrcaSession {
         machineModel: compat.machine_model || null,
       };
 
-      if (this.autoApplyDefaults) {
+      const apply = this.autoApplyDefaults;
+      if (apply) {
         this.autoApplyDefaults = false;
-        if (compat.default_print_profile) {
+        if (!apply.process) {
+          // Keep the configured process.
+        } else if (compat.default_print_profile) {
           patch.process = { vendor: compat.vendor, name: compat.default_print_profile };
           patch.processOverrides = {};
         } else if (compat.processes.length > 0) {
@@ -406,7 +441,7 @@ export class OrcaSession {
           patch.processOverrides = {};
         }
         const defFil = compat.default_filament_profile || compat.filaments[0]?.name;
-        if (defFil) {
+        if (apply.filament && defFil) {
           const filMatch = compat.filaments.find((f) => f.name === defFil);
           const filVendor = filMatch?.vendor || compat.vendor;
           patch.filaments = this.state.filaments.map((slot) => ({
@@ -567,7 +602,7 @@ export class OrcaSession {
   };
 
   updateBackendConnection = (url: string, token: string) => {
-    const clean = url.trim() || DEFAULT_BACKEND_URL;
+    const clean = url.trim() || this.baseUrl;
     this.setState({ backendUrl: clean, bearerToken: token, api: this.makeApi(clean, token) });
     this.stagedMeshIds = new WeakMap();
     this.stagedMeshPromises = new WeakMap();
@@ -581,7 +616,7 @@ export class OrcaSession {
   // ---- Profiles & settings
 
   selectPrinter = (next: ProfileRef) => {
-    this.autoApplyDefaults = true;
+    this.autoApplyDefaults = { process: true, filament: true };
     this.setState({ printer: next, printerOverrides: {} });
   };
 
@@ -597,6 +632,7 @@ export class OrcaSession {
 
   /** Sets a process setting globally, or on the selected object or sub-part when `scope` is "objects". */
   setSettingValue = (key: string, value: OrcaValue | undefined, scope: "global" | "objects") => {
+    if (key in this.lockedProcessSettings) return;
     this.setState({ sliceStale: true });
     const selectedObject = this.selectedObject();
     const selectedSubPart = this.selectedSubPart();
@@ -618,6 +654,11 @@ export class OrcaSession {
     if (value === undefined) delete next[key];
     else next[key] = value;
     this.setState({ processOverrides: next });
+  };
+
+  /** Replaces the process settings forced onto every slice. */
+  setLockedProcessSettings = (locked: OrcaSettingsMap) => {
+    this.lockedProcessSettings = locked;
   };
 
   // ---- Filaments
@@ -1189,6 +1230,7 @@ export class OrcaSession {
             Boolean(o.paintColor)
         );
 
+      const effectiveProcessOverrides = { ...processOverrides, ...this.lockedProcessSettings };
       const filamentSpecs = filaments.map((f) => ({
         profile: f.profile,
         overrides: {
@@ -1204,7 +1246,7 @@ export class OrcaSession {
         },
         process: {
           profile: process,
-          ...(Object.keys(processOverrides).length ? { overrides: processOverrides } : {}),
+          ...(Object.keys(effectiveProcessOverrides).length ? { overrides: effectiveProcessOverrides } : {}),
         },
         ...(hasMultiFilament ? { filaments: filamentSpecs } : { filament: filamentSpecs[0] }),
         bed_type: bedType,

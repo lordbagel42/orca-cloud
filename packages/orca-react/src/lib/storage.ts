@@ -11,7 +11,8 @@ import { buildGeometryData } from "./geometry";
 
 const DB_NAME = "orca-cloud-workspace-v1";
 const STORE_NAME = "projects";
-const RECORD_KEY = "active";
+/** The record a workspace saves to unless it is given its own key. */
+export const DEFAULT_WORKSPACE_KEY = "active";
 
 interface SerializedSubPart {
   id: string;
@@ -149,13 +150,13 @@ export function deserializePlates(raw: SerializedPlate[]): Plate[] {
   }));
 }
 
-export async function saveWorkspaceLocal(data: PersistedWorkspace): Promise<void> {
+export async function saveWorkspaceLocal(data: PersistedWorkspace, key = DEFAULT_WORKSPACE_KEY): Promise<void> {
   if (typeof indexedDB === "undefined") return;
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(data, RECORD_KEY);
+      tx.objectStore(STORE_NAME).put(data, key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -165,13 +166,13 @@ export async function saveWorkspaceLocal(data: PersistedWorkspace): Promise<void
   }
 }
 
-export async function loadWorkspaceLocal(): Promise<PersistedWorkspace | null> {
+export async function loadWorkspaceLocal(key = DEFAULT_WORKSPACE_KEY): Promise<PersistedWorkspace | null> {
   if (typeof indexedDB === "undefined") return null;
   try {
     const db = await openDb();
     const result = await new Promise<PersistedWorkspace | null>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readonly");
-      const req = tx.objectStore(STORE_NAME).get(RECORD_KEY);
+      const req = tx.objectStore(STORE_NAME).get(key);
       req.onsuccess = () => resolve((req.result as PersistedWorkspace) || null);
       req.onerror = () => reject(req.error);
     });
@@ -182,13 +183,13 @@ export async function loadWorkspaceLocal(): Promise<PersistedWorkspace | null> {
   }
 }
 
-export async function clearWorkspaceLocal(): Promise<void> {
+export async function clearWorkspaceLocal(key = DEFAULT_WORKSPACE_KEY): Promise<void> {
   if (typeof indexedDB === "undefined") return;
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).delete(RECORD_KEY);
+      tx.objectStore(STORE_NAME).delete(key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
