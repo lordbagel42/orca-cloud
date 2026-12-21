@@ -26,7 +26,7 @@ Use `Authorization: Bearer <ORCA_API_KEY>` on every job route. The key is newly 
 
 ## Runtime and deployment
 
-The service is `apps/server/` (TypeScript on Bun, Hono routes, `@vercel/blob`); this directory keeps the previous Python standard-library implementation for comparison, reading the same data files from `apps/server/`. The Ubuntu 24.04 image (`apps/server/Dockerfile`) installs GTK3, WebKitGTK 4.1, OpenGL, libmspack and libsecret shared libraries required by the official AppImage, plus Xvfb tooling for diagnostics. No GUI or browser-port slicer is used.
+The service is `apps/server/` (TypeScript on Bun, Hono routes, `@vercel/blob`). The Ubuntu 24.04 image (`apps/server/Dockerfile`) installs GTK3, WebKitGTK 4.1, OpenGL, libmspack and libsecret shared libraries required by the official AppImage, plus Xvfb tooling for diagnostics. No GUI or browser-port slicer is used.
 
 Upstream native version: **OrcaSlicer 2.5.0**, official Ubuntu2404 x86_64 AppImage, SHA-256 `d13eb0a9cd618ed080ab6b82c64c0a60c4501aac91e88d5ac2c3b526fb141a7c`.
 
@@ -35,7 +35,7 @@ Upstream native version: **OrcaSlicer 2.5.0**, official Ubuntu2404 x86_64 AppIma
 - License (AGPL-3.0): https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.0/LICENSE.txt
 - Binary: https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.5.0/OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.5.0.AppImage
 
-`apps/server/Dockerfile` verifies the official digest before extraction; no FUSE or privileged container is needed. The complete presets in `apps/server/presets/` are generated from upstream v2.5.0 commit `40ecc66f78ed72dc368e0c1ebe40d77f00cc8a19`, including inherited settings and G-code templates; `bun apps/server/scripts/generate-presets.ts` (or `python3 backend/generate_presets.py`) reproduces them from pinned raw GitHub URLs, and `bun apps/server/scripts/build-catalog.ts --orca-bin <AppRun>` rebuilds `catalog.json.gz` and `native_defaults.json`. Flat presets avoid the CLI requiring a separately installed GUI preset bundle. The server invokes only a fixed argv with a clean environment and no shell; client flags, custom profiles and arbitrary G-code are not accepted.
+`apps/server/Dockerfile` verifies the official digest before extraction; no FUSE or privileged container is needed. The complete presets in `apps/server/presets/` are generated from upstream v2.5.0 commit `40ecc66f78ed72dc368e0c1ebe40d77f00cc8a19`, including inherited settings and G-code templates; `bun apps/server/scripts/generate-presets.ts` reproduces them from pinned raw GitHub URLs, and `bun apps/server/scripts/build-catalog.ts --orca-bin <AppRun>` rebuilds `catalog.json.gz` and `native_defaults.json`. Flat presets avoid the CLI requiring a separately installed GUI preset bundle. The server invokes only a fixed argv with a clean environment and no shell; client flags, custom profiles and arbitrary G-code are not accepted.
 
 Hosting: Vercel's Container Runtime, as the `backend` service of the `orca-cloud` project; see the root README. The sections below describe the earlier homelab deployment, whose Nomad job file now lives only in Git history.
 

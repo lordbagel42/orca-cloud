@@ -4,8 +4,6 @@ node_modules/
 *.gcode.3mf
 .env
 *.token
-__pycache__/
-*.pyc
 apps/web/dist/
 
 .vercel/

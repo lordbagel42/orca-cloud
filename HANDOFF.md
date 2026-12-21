@@ -7,7 +7,7 @@ State as of 2026-11-29. Source thread: https://ampcode.com/threads/T-01a20cfc-f1
 Everything runs in the Vercel project `orca-cloud`; the README's Deployment section has the details.
 
 - **Web UI**: https://orca.bagelindustries.com, the `web` service (static Vite build).
-- **Slicing backend**: the native OrcaSlicer 2.5.0 API (`backend/`), the `backend` container service. It serves `/v1/*`, `/v2/*`, `/healthz` and `/openapi.json` with bearer keys and `/api/*` without one for the web UI.
+- **Slicing backend**: the native OrcaSlicer 2.5.0 API (`apps/server/`), the `backend` container service. It serves `/v1/*`, `/v2/*`, `/healthz` and `/openapi.json` with bearer keys and `/api/*` without one for the web UI.
 - **Bambu Cloud proxy**: a rewrite in `vercel.json` forwards `/bambu-api/v1/*` to `https://bambuapi.raygen.dev` (bambu-api from `lordbagel42/bambu-rea`). Bambu credentials and printers live only in the browser's `localStorage`; there are no Orca Cloud accounts.
 
 Deploy by hand from the repository root with `vercel deploy --prod`.

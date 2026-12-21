@@ -12,8 +12,7 @@
     "web:dev": "pnpm --filter orca-cloud-web dev",
     "web:build": "pnpm --filter orca-cloud-web build",
     "server:dev": "pnpm --filter orca-cloud-server dev",
-    "server:test": "pnpm --filter orca-cloud-server test:e2e",
-    "backend:test": "python3 -m unittest -v backend/test_server.py"
+    "server:test": "pnpm --filter orca-cloud-server test:e2e"
   },
   "packageManager": "pnpm@12.27.0"
 }

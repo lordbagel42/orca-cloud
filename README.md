@@ -16,8 +16,6 @@ pnpm install
 ORCA_BIN=/path/to/squashfs-root/AppRun DATA_DIR=/tmp/orca-data AUTH_MODE=none HTTP_BIND=127.0.0.1:8080 pnpm server:dev
 ```
 
-`backend/` still holds the previous Python implementation (`server.py`, `configuration.py`, `blobstore.py`), kept for comparison until it is removed. It reads the same data files from `apps/server/` and starts the same way: `python3 backend/server.py` with the variables above.
-
 Start the browser workspace:
 
 ```sh
@@ -167,4 +165,4 @@ node --test client/*.test.mjs
 ORCA_BIN=/path/to/squashfs-root/AppRun pnpm server:test
 ```
 
-The client tests exercise its HTTP contract with fake responses. `pnpm server:test` starts the Bun server against the real OrcaSlicer and slices, repairs and inspects test models; `pnpm backend:test` does the same for the Python backend. They do not prove the native slicer or the deployed host works; that needs a real STL upload and inspection of downloaded G-code.
+The client tests exercise its HTTP contract with fake responses. `pnpm server:test` starts the Bun server against the real OrcaSlicer and slices, repairs and inspects test models. They do not prove the native slicer or the deployed host works; that needs a real STL upload and inspection of downloaded G-code.
