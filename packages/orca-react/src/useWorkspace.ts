@@ -8,7 +8,7 @@ import type {
   SubPartType,
   WorkspaceTab,
 } from "./types";
-import type { PrimitiveKind } from "./lib/geometry";
+import { getObjectWorldBounds, type PrimitiveKind } from "./lib/geometry";
 import { ALL_FEATURE_TYPES, formatDuration } from "./lib/gcode";
 import type { CalibrationId } from "./lib/calibration";
 import { OrcaSession, type OrcaExport, type OrcaSessionOptions, type OrcaSessionState } from "./session";
@@ -33,7 +33,15 @@ export interface OrcaSliceResult {
     filamentGrams: number;
     filamentMeters: number;
     layers: number;
+    /** Width, depth and height in mm of the visible objects on the sliced plate, as placed. */
+    sizeMm: [number, number, number];
   };
+  /**
+   * OrcaSlicer's warnings for a slice that succeeded anyway, such as "It seems object gear has a
+   * floating cantilever. Please re-orient the object or enable support generation." Slices that
+   * OrcaSlicer refuses, such as one with a floating part, fail and reach `onError` instead.
+   */
+  warnings: string[];
   /** The sliced G-code text. */
   getGcode: () => Promise<string>;
   /** The sliced plate as Orca's `.gcode.3mf`, downloaded on the first call. */
@@ -547,13 +555,37 @@ export function useWorkspace({ config, rootRef, session: sessionOptions, callbac
     [ownsEvent]
   );
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (acceptsShortcut(e)) keyHandlerRef.current(e);
+  // Every keydown listener of this instance (the shortcuts here, Escape in dialogs and menus) runs
+  // from one place. Keys typed inside the instance are handled on its root and stop there, before
+  // they reach the host page's document listeners; keys typed on the page body still reach a single
+  // instance through the window.
+  const keyListeners = useRef(new Set<(e: KeyboardEvent) => void>());
+  const addKeyListener = useCallback((listener: (e: KeyboardEvent) => void) => {
+    keyListeners.current.add(listener);
+    return () => {
+      keyListeners.current.delete(listener);
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [acceptsShortcut]);
+  }, []);
+  useEffect(() => {
+    const dispatch = (e: KeyboardEvent) => {
+      if (acceptsShortcut(e)) keyHandlerRef.current(e);
+      for (const listener of [...keyListeners.current]) listener(e);
+    };
+    const root = rootRef.current;
+    const onRootKeyDown = (e: KeyboardEvent) => {
+      dispatch(e);
+      e.stopPropagation();
+    };
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (!(e.target instanceof Node && root?.contains(e.target)) && ownsEvent(e)) dispatch(e);
+    };
+    root?.addEventListener("keydown", onRootKeyDown);
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => {
+      root?.removeEventListener("keydown", onRootKeyDown);
+      window.removeEventListener("keydown", onWindowKeyDown);
+    };
+  }, [acceptsShortcut, ownsEvent, rootRef]);
 
   /** Runs a shortcut as if typed in this instance, such as from a 3D mouse button. */
   const runShortcut = useCallback((key: string, mods: { ctrl?: boolean; shift?: boolean } = {}) => {
@@ -564,6 +596,8 @@ export function useWorkspace({ config, rootRef, session: sessionOptions, callbac
   return {
     ownsEvent,
     hasFocus,
+    /** Adds a keydown listener for this instance; it receives keys typed in the instance, and on the page body when this is the only instance. Returns its removal. */
+    addKeyListener,
     api: state.api,
     tab, setTab,
     sidebarOpen, setSidebarOpen,
@@ -658,7 +692,9 @@ function sliceResult(session: OrcaSession, parsed: ParsedGcode, job: SliceJobRec
       filamentGrams: num(summary?.filament_used_grams) ?? native?.weight ?? parsed.stats.filamentGrams,
       filamentMeters: (num(summary?.filament_used_mm) ?? parsed.stats.filamentLengthMm) / 1000,
       layers: parsed.layers.length,
+      sizeMm: plateSize(session),
     },
+    warnings: sliceWarnings(job),
     getGcode: async () => parsed.rawText,
     getSliced3mf: () => {
       sliced3mf ??= api.download3mf(job.id).then(
@@ -671,6 +707,24 @@ function sliceResult(session: OrcaSession, parsed: ParsedGcode, job: SliceJobRec
       return sliced3mf;
     },
   };
+}
+
+function plateSize(session: OrcaSession): [number, number, number] {
+  const { plates, activePlateId } = session.getState();
+  const plate = plates.find((p) => p.id === activePlateId) ?? plates[0];
+  const bounds = plate.objects.filter((o) => o.visible).map(getObjectWorldBounds);
+  if (bounds.length === 0) return [0, 0, 0];
+  const round = (v: number) => Math.round(v * 100) / 100;
+  return [0, 1, 2].map((axis) =>
+    round(Math.max(...bounds.map((b) => b.max[axis])) - Math.min(...bounds.map((b) => b.min[axis])))
+  ) as [number, number, number];
+}
+
+function sliceWarnings(job: SliceJobRecord): string[] {
+  const native = job.feedback?.native_result;
+  const texts = (native?.warnings ?? []).map((w) => (typeof w === "string" ? w : w.text ?? w.message ?? ""));
+  for (const plate of native?.sliced_plates ?? []) texts.push(plate.warning_message ?? "");
+  return [...new Set(texts.map((t) => t.trim()).filter(Boolean))];
 }
 
 function triggerBlobDownload(blob: Blob, filename: string) {

@@ -56,4 +56,9 @@ it("mounts without a host React tree, loads a model from a URL and takes prop up
 
   act(() => handle!.update({ theme: { accent: "#1f74be" } }));
   expect(el.querySelector<HTMLElement>(".orca-slicer")!.style.getPropertyValue("--accent")).toBe("#1f74be");
+
+  // With import and every export off, the File menu would only offer "New Project", so it is gone.
+  expect(el.querySelector('[aria-label="File menu"]')).not.toBeNull();
+  act(() => handle!.update({ features: { import: false, primitives: false, export: false } }));
+  expect(el.querySelector('[aria-label="File menu"]')).toBeNull();
 });

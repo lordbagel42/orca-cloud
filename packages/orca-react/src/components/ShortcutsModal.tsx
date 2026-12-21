@@ -51,19 +51,27 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> 
   },
 ];
 
-export function ShortcutsModal({ onClose, ownsEvent }: { onClose: () => void; ownsEvent: (e: Event) => boolean }) {
+export function ShortcutsModal({
+  onClose,
+  ownsEvent,
+  addKeyListener,
+}: {
+  onClose: () => void;
+  ownsEvent: (e: Event) => boolean;
+  addKeyListener: (listener: (e: KeyboardEvent) => void) => () => void;
+}) {
   // Subscribe once: the workspace's own keydown handler re-renders before this listener runs, and
   // re-subscribing then would drop the listener for the Escape press that is being dispatched.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const ownsEventRef = useRef(ownsEvent);
   ownsEventRef.current = ownsEvent;
+  const addKeyListenerRef = useRef(addKeyListener);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && ownsEventRef.current(e)) onCloseRef.current();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return addKeyListenerRef.current(onKey);
   }, []);
 
   return (

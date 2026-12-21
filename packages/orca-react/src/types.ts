@@ -286,7 +286,8 @@ export interface SliceJobRecord {
     native_log_truncated?: boolean;
     native_result?: {
       error_string?: string;
-      warnings?: Array<{ message?: string; code?: string } | string>;
+      warnings?: Array<{ text?: string; message?: string; class?: string; plate_id?: number } | string>;
+      sliced_plates?: Array<{ id: number; warning_message?: string }>;
     };
     field_evidence?: {
       explicit_mismatch_count: number;

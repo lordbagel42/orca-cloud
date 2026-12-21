@@ -206,6 +206,9 @@ export class OrcaSession {
   // Eager background STL staging into native OrcaSlicer (/v2/meshes) keyed by geometry positions array
   private stagedMeshPromises = new WeakMap<Float32Array, Promise<string | null>>();
   private stagedMeshIds = new WeakMap<Float32Array, string>();
+  // Meshes whose last staging failed. Background staging skips them, because marking a failure
+  // changes `plates`, which would start staging again at once; slicing still retries them.
+  private stagingFailed = new WeakSet<Float32Array>();
 
   // Reactions to state changes run once per microtask against the state they last saw, like effects.
   private seen: OrcaSessionState;
@@ -510,6 +513,7 @@ export class OrcaSession {
     const inFlight = this.stagedMeshPromises.get(pos);
     if (inFlight) return inFlight;
 
+    this.stagingFailed.delete(pos);
     this.markMeshes(pos, { meshSyncState: "syncing" }, (o) => o.meshSyncState !== "syncing");
 
     const promise = (async (): Promise<string | null> => {
@@ -521,6 +525,7 @@ export class OrcaSession {
         return res.mesh_id;
       } catch {
         this.stagedMeshPromises.delete(pos);
+        this.stagingFailed.add(pos);
         this.markMeshes(pos, { meshSyncState: "local" });
         return null;
       }
@@ -536,7 +541,7 @@ export class OrcaSession {
       for (const obj of plate.objects) {
         const pos = obj.geometry.positions;
         if (!this.stagedMeshIds.has(pos) && !this.stagedMeshPromises.has(pos)) {
-          void this.ensureGeometryStaged(obj.geometry);
+          if (!this.stagingFailed.has(pos)) void this.ensureGeometryStaged(obj.geometry);
         } else {
           const knownId = this.stagedMeshIds.get(pos);
           if (knownId && obj.remoteMeshId !== knownId) {
@@ -611,6 +616,7 @@ export class OrcaSession {
     this.setState({ backendUrl: clean, bearerToken: token, api: this.makeApi(clean, token) });
     this.stagedMeshIds = new WeakMap();
     this.stagedMeshPromises = new WeakMap();
+    this.stagingFailed = new WeakSet();
     clearTimeout(this.healthDelayTimer);
     this.healthDelayTimer = setTimeout(() => {
       this.healthDelayTimer = undefined;

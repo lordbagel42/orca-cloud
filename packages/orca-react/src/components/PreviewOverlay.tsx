@@ -506,7 +506,7 @@ export function PreviewOverlay({ ws }: { ws: WorkspaceAPI }) {
                       <strong>Native Warnings:</strong>
                       <ul style={{ margin: "6px 0 0 18px", padding: 0 }}>
                         {ws.currentJob.feedback.native_result.warnings.map((w, i) => (
-                          <li key={i}>{typeof w === "string" ? w : w.message || w.code}</li>
+                          <li key={i}>{typeof w === "string" ? w : w.text || w.message || w.class}</li>
                         ))}
                       </ul>
                     </div>

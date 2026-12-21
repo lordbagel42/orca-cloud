@@ -81,6 +81,8 @@ export function TopBar({ ws }: { ws: WorkspaceAPI }) {
           <span>Orca Cloud</span>
         </div>
 
+        {/* Without import or exports, only "New Project" would be left, which only clears the plate. */}
+        {(config.import || fileExports || slicedFileExports) && (
         <div ref={fileRef} style={{ position: "relative" }}>
           <button
             className="btn btn-ghost"
@@ -179,6 +181,7 @@ export function TopBar({ ws }: { ws: WorkspaceAPI }) {
             </div>
           )}
         </div>
+        )}
       </div>
 
       {/* Center workspace tabs: Prepare, Preview, Calibration and the host's extra tabs */}
