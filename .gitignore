@@ -9,3 +9,4 @@ apps/web/dist/
 .vercel/
 .env*.local
 packages/orca-react/dist/
+examples/embed/dist/

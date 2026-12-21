@@ -74,6 +74,8 @@ It forwards only `/healthz`, `/v1/jobs…` and `/v2/…` (anything else is 404),
 
 The page then renders `<OrcaSlicer api={{ baseUrl: "/orca" }} />` with whichever features it wants; [packages/orca-react/README.md](packages/orca-react/README.md) lists the props, slots and styling.
 
+[examples/embed](examples/embed) is a complete host app: a page with a restricted slicer and a Bun server that serves it and forwards `/orca` with its key.
+
 ## Device tab
 
 The Device tab monitors and controls printers: camera, job progress and pause/resume/stop, temperatures, fans, lights, speed, jogging and homing, extrusion, a G-code console, the printer's file list, and sending the sliced plate.
