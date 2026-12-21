@@ -12,7 +12,8 @@
     "web:dev": "pnpm --filter orca-cloud-web dev",
     "web:build": "pnpm --filter orca-cloud-web build",
     "server:dev": "pnpm --filter orca-cloud-server dev",
-    "server:test": "pnpm --filter orca-cloud-server test:e2e"
+    "server:test": "pnpm --filter orca-cloud-server test:e2e",
+    "keys": "bun apps/server/scripts/keys.ts"
   },
   "packageManager": "pnpm@12.27.0"
 }
