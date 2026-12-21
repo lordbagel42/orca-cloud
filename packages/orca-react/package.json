@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./lib/*": "./src/lib/*.ts",
+    "./session": "./src/session.ts",
     "./types": "./src/types.ts"
   },
   "scripts": {
