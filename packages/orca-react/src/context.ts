@@ -64,6 +64,11 @@ export interface OrcaTheme {
   "radius-md"?: string;
   "radius-lg"?: string;
   "radius-xl"?: string;
+  /**
+   * The model color before slicing: the first filament's color in a new project, as "#rrggbb". It is
+   * project data, so it is read once on mount, saved with the project and sent to Orca as filament_colour.
+   */
+  filament?: string;
   /** Font stacks; the defaults use Geist when the page loads it. */
   "orca-font-sans"?: string;
   "orca-font-mono"?: string;

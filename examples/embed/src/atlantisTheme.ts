@@ -30,6 +30,8 @@ export const atlantisTheme: OrcaTheme = {
   "viewport-top": "#14263a",
   "viewport-middle": "#0f1d2d",
   "viewport-bottom": "#0a141f",
+  // The model color before slicing: a project color, so a plain hex value, not a page variable.
+  filament: "#4aa3e8",
   "radius-md": "8px",
   "radius-lg": "10px",
   "radius-xl": "var(--oc-radius, 12px)",

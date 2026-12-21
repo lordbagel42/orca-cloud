@@ -87,8 +87,9 @@ Every color, shadow and radius in the UI and the 3D view's background comes from
 - Status: `success`, `warning`, `danger`, `danger-text`, `info`.
 - Depth: `scrim`, `shadow-sm`, `shadow-md`, `shadow-lg`, and `radius-sm` to `radius-xl`.
 - 3D view: `viewport-top`, `viewport-middle`, `viewport-bottom`. The view reads them when it starts and when `theme` changes.
+- Model: `filament`, the first filament's color in a new project and so the model's color before slicing. It must be a `#rrggbb` value, because it is project data: it is read on mount, saved with the project and sent to Orca.
 
-A token can point at the host page's own variables, so the slicer follows the page: `{ "bg-panel": "var(--surface, #111f30)" }`. G-code line-type colors, filament colors and the X/Y/Z axis colors stay as in OrcaSlicer, because they carry meaning.
+A token can point at the host page's own variables, so the slicer follows the page: `{ "bg-panel": "var(--surface, #111f30)" }`. G-code line-type colors, the colors of added filaments and the X/Y/Z axis colors stay as in OrcaSlicer, because they carry meaning.
 
 [examples/embed/src/atlantisTheme.ts](../../examples/embed/src/atlantisTheme.ts) is a complete theme for the Hack Club Atlantis reviewer pages ("dark oceanic"). It follows their `--oc-*` variables and falls back to the same colors.
 

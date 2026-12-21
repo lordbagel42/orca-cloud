@@ -51,6 +51,7 @@ export function OrcaSlicer(props: OrcaSlicerProps) {
         filament: profiles?.defaultFilament,
       },
       lockedProcessSettings: config.lockedSettings,
+      filamentColor: props.theme?.filament,
       persistence:
         persistence === false
           ? false
