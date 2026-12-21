@@ -1814,8 +1814,7 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
         setSmPopoverOpen((v) => !v);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return wsRef.current.addKeyListener(onKey);
   }, []);
 
   const pairSpaceMouse = async () => {
@@ -1850,10 +1849,10 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
       }
     };
     window.addEventListener("pointerdown", onDown);
-    window.addEventListener("keydown", onKey);
+    const removeKey = wsRef.current.addKeyListener(onKey);
     return () => {
       window.removeEventListener("pointerdown", onDown);
-      window.removeEventListener("keydown", onKey);
+      removeKey();
     };
   }, [ctxMenu]);
 

@@ -555,13 +555,37 @@ export function useWorkspace({ config, rootRef, session: sessionOptions, callbac
     [ownsEvent]
   );
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (acceptsShortcut(e)) keyHandlerRef.current(e);
+  // Every keydown listener of this instance (the shortcuts here, Escape in dialogs and menus) runs
+  // from one place. Keys typed inside the instance are handled on its root and stop there, before
+  // they reach the host page's document listeners; keys typed on the page body still reach a single
+  // instance through the window.
+  const keyListeners = useRef(new Set<(e: KeyboardEvent) => void>());
+  const addKeyListener = useCallback((listener: (e: KeyboardEvent) => void) => {
+    keyListeners.current.add(listener);
+    return () => {
+      keyListeners.current.delete(listener);
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [acceptsShortcut]);
+  }, []);
+  useEffect(() => {
+    const dispatch = (e: KeyboardEvent) => {
+      if (acceptsShortcut(e)) keyHandlerRef.current(e);
+      for (const listener of [...keyListeners.current]) listener(e);
+    };
+    const root = rootRef.current;
+    const onRootKeyDown = (e: KeyboardEvent) => {
+      dispatch(e);
+      e.stopPropagation();
+    };
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (!(e.target instanceof Node && root?.contains(e.target)) && ownsEvent(e)) dispatch(e);
+    };
+    root?.addEventListener("keydown", onRootKeyDown);
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => {
+      root?.removeEventListener("keydown", onRootKeyDown);
+      window.removeEventListener("keydown", onWindowKeyDown);
+    };
+  }, [acceptsShortcut, ownsEvent, rootRef]);
 
   /** Runs a shortcut as if typed in this instance, such as from a 3D mouse button. */
   const runShortcut = useCallback((key: string, mods: { ctrl?: boolean; shift?: boolean } = {}) => {
@@ -572,6 +596,8 @@ export function useWorkspace({ config, rootRef, session: sessionOptions, callbac
   return {
     ownsEvent,
     hasFocus,
+    /** Adds a keydown listener for this instance; it receives keys typed in the instance, and on the page body when this is the only instance. Returns its removal. */
+    addKeyListener,
     api: state.api,
     tab, setTab,
     sidebarOpen, setSidebarOpen,

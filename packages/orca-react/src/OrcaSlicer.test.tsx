@@ -130,6 +130,10 @@ describe("<OrcaSlicer>", () => {
     expect(a.querySelector(".plate-meta-tris")?.textContent).toMatch(/^1 obj/);
     expect(b.querySelector(".plate-meta-tris")?.textContent).toMatch(/^0 obj/);
 
+    // The host's own shortcuts listen on the document.
+    const hostKeys = vi.fn();
+    document.addEventListener("keydown", hostKeys);
+
     // With two instances, a key typed on the page body belongs to neither.
     act(() => {
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "?", bubbles: true }));
@@ -158,5 +162,9 @@ describe("<OrcaSlicer>", () => {
     });
     expect(b.querySelector('[aria-label="Keyboard Shortcuts"]')).toBeNull();
     expect(a.querySelector('[aria-label="Keyboard Shortcuts"]')).not.toBeNull();
+
+    // Only the key typed on the page body reached the host; keys typed in a slicer stopped there.
+    expect(hostKeys).toHaveBeenCalledTimes(1);
+    document.removeEventListener("keydown", hostKeys);
   });
 });
