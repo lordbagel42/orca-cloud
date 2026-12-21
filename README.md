@@ -46,6 +46,32 @@ Vercel may serve each request from a different instance and stops idle instances
 
 Vercel rejects request bodies over 4.5 MB before they reach the backend. Clients upload larger models straight to the Blob store instead: `POST /v2/uploads` returns a single-file `upload_url` and `headers` valid for 15 minutes, the client PUTs the file there, and then sends the usual request with `?upload=<id>` and no body, keeping its `Content-Type`. Every endpoint that takes a model accepts `upload`. The web UI, the Node client and the Executor app do this for files over 4 MiB and fall back to a request body when the backend has no Blob store. The Hobby plan gives each instance 2 GB of memory and one vCPU.
 
+## API keys and host apps (orca.hackclub.dev)
+
+The API-only deployment for Hack Club apps sets `REQUIRE_KEY_EVERYWHERE=1` (every route but `/healthz` needs a key, no `/api` alias), `DIRECT_API=0` (no fixed-preset `POST /v1/jobs?preset=…`) and connects a Vercel Global Config store (`EDGE_CONFIG` or `GLOBAL_CONFIG`) whose item `keys` lists accepted keys by SHA-256 digest. Each key gets its own jobs, configurations and limits; see [apps/server/README.md](apps/server/README.md#access-control). Without these variables the server behaves as before.
+
+Create one key per host app; it is printed once:
+
+```sh
+export VERCEL_TOKEN=… EDGE_CONFIG_ID=ecfg_… VERCEL_TEAM_ID=team_…
+pnpm keys create my-app
+pnpm keys list
+pnpm keys revoke my-app   # refused within 10 s
+pnpm keys delete my-app
+```
+
+Browsers never hold the key. The host app forwards the library's requests from a server route with `createOrcaForwarder` (`packages/orca-react/src/forward.ts`), and the library uses that route as its API base (`/orca`):
+
+```ts
+// app/orca/[...path]/route.ts (Next.js); any Request => Response server works the same way.
+import { createOrcaForwarder } from "@orca-cloud/react/forward";
+
+const forward = createOrcaForwarder({ target: "https://orca.hackclub.dev", apiKey: process.env.ORCA_API_KEY!, prefix: "/orca" });
+export { forward as GET, forward as POST, forward as DELETE };
+```
+
+It forwards only `/healthz`, `/v1/jobs…` and `/v2/…` (anything else is 404), streams bodies both ways, adds `Authorization: Bearer <apiKey>`, and drops the browser's cookies and Authorization header. `/v2/uploads` keeps working: the browser PUTs large models straight to the absolute Blob upload URL it returns.
+
 ## Device tab
 
 The Device tab monitors and controls printers: camera, job progress and pause/resume/stop, temperatures, fans, lights, speed, jogging and homing, extrusion, a G-code console, the printer's file list, and sending the sliced plate.
@@ -111,7 +137,7 @@ Matching an export establishes that Orca loaded a value, **not that it affected 
 
 ## HTTP contract
 
-Health, OpenAPI, preset, profile and setting discovery are public. All job requests require `Authorization: Bearer <key>`. Treat the key as full access to this single-owner service, including its retained models/results. Never put it in URLs or commit it to source control.
+Health, OpenAPI, preset, profile and setting discovery are public (on deployments with `REQUIRE_KEY_EVERYWHERE=1`, only `/healthz`). All job requests require `Authorization: Bearer <key>`. Treat the key as full access to this single-owner service, including its retained models/results. Never put it in URLs or commit it to source control.
 
 Create a job with a **raw STL body**, not JSON or multipart form data:
 
@@ -125,7 +151,7 @@ curl --fail-with-body \
 
 A successful upload returns HTTP 202 with `id`, `status`, `status_url`, and `output_url`. Poll `GET /v1/jobs/{id}` until the status is `succeeded` or `failed`. Then download `GET /v1/jobs/{id}/gcode` with the same bearer header. Download before success returns HTTP 409. Keep the returned job ID if a later request fails; repeat reads, not the original upload.
 
-Limits: 20 MiB per STL upload (larger than 4 MiB through `/v2/uploads`), 64 MiB per output, one running job, four waiting jobs, five minutes per slicing process, and 24-hour result retention. At most sixteen jobs are retained; queue or retained-job saturation returns HTTP 429 rather than unbounded background work. Download results before expiry, then use authenticated `DELETE /v1/jobs/{id}` to remove terminal jobs and free capacity. The queue and running limit apply per Vercel instance; job records and outputs are shared through the Blob store.
+Limits: 20 MiB per STL upload (larger than 4 MiB through `/v2/uploads`), 64 MiB per output, one running job, four waiting jobs, five minutes per slicing process, and 24-hour result retention. At most sixteen jobs are retained; these limits apply per key (env keys share one), and queue or retained-job saturation returns HTTP 429 rather than unbounded background work. Download results before expiry, then use authenticated `DELETE /v1/jobs/{id}` to remove terminal jobs and free capacity. The queue and running limit apply per Vercel instance; job records and outputs are shared through the Blob store.
 
 ## Executor and other agents
 

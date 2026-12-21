@@ -6,7 +6,7 @@ The API slices models; it never discovers, connects to, uploads to, or operates 
 
 ## HTTP contract
 
-- Public `GET /healthz`, `GET /openapi.json`, `GET /v1/presets`.
+- Public `GET /healthz`, `GET /openapi.json`, `GET /v1/presets` (only `/healthz` with `REQUIRE_KEY_EVERYWHERE=1`).
 - Authenticated `POST /v1/jobs?preset=bambu-a1-mini-0.4-pla`, raw STL body, `Content-Type: model/stl` or `application/octet-stream`, explicit Content-Length. Returns 202 with `id`, `status`, `status_url`, `output_url`, timestamps and dimensions.
 - Authenticated `GET /v1/jobs/{id}`: `queued`, `running`, `succeeded` or `failed`. On success includes `output_bytes`, `output_sha256` and a slice summary. Errors do not contain native logs.
 - Authenticated `GET /v1/jobs/{id}/gcode`: complete `text/x.gcode` attachment with Content-Length; 409 until succeeded, 404 after expiry.
@@ -14,11 +14,33 @@ The API slices models; it never discovers, connects to, uploads to, or operates 
 
 Use `Authorization: Bearer <ORCA_API_KEY>` on every job route. The key is newly generated, unrelated to printer credentials, and stored in Infisical project `923d970a-8e38-48f5-8c38-e7197c1ce36c`, environment `prod`, path `/orca-slicer`, secret `ORCA_API_KEY`. Runtime mounts only this key, never Infisical bootstrap credentials. Do not commit keys, jobs, logs, models or output. Key rotation requires updating the private runtime key file and restarting only this Nomad job.
 
+## Access control
+
+All off by default; orca.bagelindustries.com and local runs use only the env keys above.
+
+- `ORCA_API_KEY` / `TOKEN_FILE` and `ORCA_API_KEY_SHA256` (comma-separated SHA-256 hex digests): env keys. `AUTH_MODE=none` runs keyless when none are set; `AUTH_MODE=required` refuses to start without one.
+- `EDGE_CONFIG` or `GLOBAL_CONFIG` (the Vercel Global Config connection string): also accept the keys listed in its item `keys`, `{ "<sha256 hex of key>": { "name": "…", "created_at": "…", "revoked": true? } }`, read with `@vercel/global-config`. Reads are cached for 10 s, so new, revoked and deleted keys take effect within 10 s. If the store cannot be read, these keys get 503 (fail closed); env keys keep working.
+- `REQUIRE_KEY_EVERYWHERE=1`: every route except `GET /healthz` needs a key, including `/openapi.json`, `/v1/presets`, `/v2/profiles*`, `/v2/settings` and `/v2/assets/*`. The keyless `/api/*` alias is ignored even with `OPEN_WEB_API=1`. OPTIONS preflights still answer 204. The server refuses to start without a key source.
+- `DIRECT_API=0`: `POST /v1/jobs?preset=…` (the fixed preset used by `client/slice.mjs` and the Executor app) answers 403. The routes the browser library uses stay.
+
+Each Global Config key is its own identity, its SHA-256 digest. Env keys, keyless callers and `/api` share one identity, as before. Jobs record their key's digest in `owner` (also in the Blob job record, so every instance enforces it; it is never returned), and configurations are stored per identity (`configs/<digest>/<id>.json`). Another identity gets 404 for them, and `GET /v1/jobs` lists only the caller's jobs. Per identity: five pending jobs on an instance, sixteen retained jobs and 64 configuration handles; across all identities: sixteen pending per instance, 64 retained jobs and 256 handles. The worker alternates between identities' queued jobs. Staged meshes (`/v2/meshes`) stay shared by content hash.
+
+Manage Global Config keys with `pnpm keys` (`apps/server/scripts/keys.ts`) and `VERCEL_TOKEN`, `EDGE_CONFIG_ID` (`ecfg_…`) and, for a team's store, `VERCEL_TEAM_ID`:
+
+```sh
+pnpm keys create my-app   # prints the new orca_… key once; only its digest is stored
+pnpm keys list            # name, created, active/revoked, digest prefix
+pnpm keys revoke my-app   # refused within 10 s
+pnpm keys delete my-app
+```
+
+Each change reads the item and upserts the whole `keys` object through `PATCH https://api.vercel.com/v1/global-config/<id>/items`; do not run two at once.
+
 ## Bounds and recovery
 
 - Input 20 MiB; output and each native file 64 MiB.
-- One running job, four queued/uploading jobs; 300 second wall timeout and CPU-time limit; kills the complete process group on timeout and exit.
-- Sixteen retained jobs, expires 24 hours after creation. Admission returns 429 rather than silently evicting unexpired jobs.
+- One running job per instance; at most five pending (running, queued or uploading) jobs per key and sixteen in total (see Access control); 300 second wall timeout and CPU-time limit; kills the complete process group on timeout and exit.
+- Sixteen retained jobs per key, expires 24 hours after creation. Admission returns 429 rather than silently evicting unexpired jobs.
 - Native scratch and per-job HOME live only on a 256 MiB tmpfs. Successful output is copied into a temporary retained file and atomically renamed before publishing success. Input, scratch and intermediate 3MF are removed on terminalization.
 - Retained STL/G-code is bounded by sixteen 64 MiB slots, plus at most one 64 MiB publication copy; native scratch cannot spill into host disk. SQLite stores only these sixteen small records. Gateway temp storage is a separate 32 MiB tmpfs, request buffering disabled.
 - Queued jobs resume after restart. Running/partial uploads become failed. Completed downloads remain available until expiry. A host disk loss is not backed up by this service.
