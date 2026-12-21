@@ -93,6 +93,8 @@ export const GCODE = [
   ]),
 ].join("\n");
 
+export const CANTILEVER = "It seems object boat has a floating cantilever. Please re-orient the object or enable support generation.";
+
 function job(status: SliceJobRecord["status"]): SliceJobRecord {
   return {
     id: JOB_ID,
@@ -112,6 +114,13 @@ function job(status: SliceJobRecord["status"]): SliceJobRecord {
             estimated_print_time: "33m 5s",
             filament_used_grams: "8.03",
             layer_count: "3",
+          },
+          // As OrcaSlicer 2.5.0 reports a warning: once in the list and again on its plate.
+          feedback: {
+            native_result: {
+              warnings: [{ class: "slicing_warning_non_critical", plate_id: 1, text: CANTILEVER }],
+              sliced_plates: [{ id: 1, warning_message: CANTILEVER }],
+            },
           },
         }
       : {}),

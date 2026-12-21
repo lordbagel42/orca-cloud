@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OrcaSlicer, type OrcaSlicerProps } from "./index";
-import { A1M, fakeBackend, GCODE } from "./test/fakeBackend";
+import { A1M, CANTILEVER, fakeBackend, GCODE } from "./test/fakeBackend";
 
 // jsdom has no WebGL; the viewport is not what these tests are about.
 vi.mock("./components/Viewport3D", () => ({ Viewport3D: () => null }));
@@ -106,7 +106,8 @@ describe("<OrcaSlicer>", () => {
     await waitFor(() => expect(el.querySelector(".workspace-tab.active")?.textContent).toContain("Preview"));
 
     const result = onSliced.mock.calls[0][0];
-    expect(result.stats).toMatchObject({ printTimeLabel: "33m 5s", filamentGrams: 8.03, layers: 3 });
+    expect(result.stats).toMatchObject({ printTimeLabel: "33m 5s", filamentGrams: 8.03, layers: 3, sizeMm: [53, 22, 39.05] }); // The chimney tops out at 34.3 + 9.5 / 2.
+    expect(result.warnings).toEqual([CANTILEVER]);
     expect(await result.getGcode()).toBe(GCODE);
     expect(backend.calls.every((c) => c.split(" ")[1].startsWith("/orca/"))).toBe(true);
     const config = backend.bodies.get("POST /v2/configurations") as { process: { overrides?: Record<string, unknown> } };
