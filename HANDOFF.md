@@ -38,13 +38,13 @@ The fix belongs in bambu-api (`lordbagel42/bambu-rea`, deployed source in `/home
 
 ## Options to finish Send & Print
 
-1. **Fix it in bambu-api**, on a model that will take the work. Have it add an endpoint (for example `POST /v1/printers/{sn}/cloud-print`) that runs the whole Studio upload + `/my/task` flow server-side. Then point `sendSlicedPlateToBambuPrinter` in `web/src/lib/bambuApi.ts` at it.
+1. **Fix it in bambu-api**, on a model that will take the work. Have it add an endpoint (for example `POST /v1/printers/{sn}/cloud-print`) that runs the whole Studio upload + `/my/task` flow server-side. Then point `sendSlicedPlateToBambuPrinter` in `apps/web/src/lib/bambuApi.ts` at it.
 2. **LAN printing**: send the file to the printer over FTPS and start it with MQTT `project_file`. This needs the printer in Developer Mode (otherwise the same signing requirement applies), plus a small relay on the LAN, because the browser can't reach the printer directly.
 3. **Leave it** and rely on the dialog's "Download .gcode.3mf" button (open the file in Bambu Handy or Studio).
 
 ## Where to look
 
-- `web/src/lib/bambuApi.ts`: Bambu client, upload pipeline, `/my/task` body, `ensureBambuPrinterModelId`.
-- `web/src/components/PrintPlateModal.tsx`, `BambuCloudModal.tsx`, `web/src/store/useBambuCloud.ts`: UI and browser-local state.
-- `vercel.json` and `web/vite.config.ts`: production and dev proxies for `/bambu-api`.
+- `apps/web/src/lib/bambuApi.ts`: Bambu client, upload pipeline, `/my/task` body, `ensureBambuPrinterModelId`.
+- `apps/web/src/components/PrintPlateModal.tsx`, `BambuCloudModal.tsx`, `apps/web/src/store/useBambuCloud.ts`: UI and browser-local state.
+- `vercel.json` and `apps/web/vite.config.ts`: production and dev proxies for `/bambu-api`.
 - bambu-api telemetry: Nomad allocation stdout on `192.168.0.230:4646` (LAN only; read it from homelab-amp with `bambu-telemetry`). It is not exported to Axiom.

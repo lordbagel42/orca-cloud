@@ -12,6 +12,7 @@
   "dependencies": {
     "@fontsource-variable/geist": "^5.2.5",
     "@fontsource-variable/geist-mono": "^5.2.5",
+    "@orca-cloud/react": "workspace:*",
     "fflate": "^0.8.2",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",

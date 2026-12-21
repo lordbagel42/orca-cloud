@@ -4,16 +4,16 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import { ChevronRight } from "lucide-react";
 import type { WorkspaceAPI } from "../store/useWorkspace";
-import type { BedType, GcodeFeatureType, ParsedGcode, SceneObject, SubPartType } from "../types";
+import type { BedType, GcodeFeatureType, ParsedGcode, SceneObject, SubPartType } from "@orca-cloud/react/types";
 import {
   computeLayOnFaceRotation,
   getObjectWorldBounds,
   groundObjectPosition,
   type PrimitiveKind,
-} from "../lib/geometry";
-import { INDEX_TO_FEATURE } from "../lib/gcode";
-import { loadPrinterAssetSTL, loadPrinterAssetSVG } from "../lib/printerAssets";
-import { VGCodeRenderer } from "../lib/vgcodeRenderer";
+} from "@orca-cloud/react/lib/geometry";
+import { INDEX_TO_FEATURE } from "@orca-cloud/react/lib/gcode";
+import { loadPrinterAssetSTL, loadPrinterAssetSVG } from "@orca-cloud/react/lib/printerAssets";
+import { VGCodeRenderer } from "@orca-cloud/react/lib/vgcodeRenderer";
 import {
   createOrcaHotbedMaterial,
   createOrcaModelMaterial,
@@ -22,7 +22,7 @@ import {
   OrcaPostPipeline,
   saveViewportRenderConfig,
   type OrcaViewportRenderConfig,
-} from "../lib/orcaShaders";
+} from "@orca-cloud/react/lib/orcaShaders";
 import {
   actionForV3dk,
   applyOrcaMotion,
@@ -35,8 +35,8 @@ import {
   type SpaceMouseAction,
   type SpaceMouseParams,
   type SpaceMouseStatus,
-} from "../lib/spacemouse";
-import { canConnectWithoutPrompt, NavlibClient, type NavlibCommand, type NavlibState } from "../lib/navlib";
+} from "@orca-cloud/react/lib/spacemouse";
+import { canConnectWithoutPrompt, NavlibClient, type NavlibCommand, type NavlibState } from "@orca-cloud/react/lib/navlib";
 
 /** Orca commands offered to the 3Dconnexion driver, so users can put them on device buttons. Each runs its shortcut. */
 const DRIVER_COMMANDS: Array<NavlibCommand & { key: string; ctrl?: boolean; shift?: boolean }> = [

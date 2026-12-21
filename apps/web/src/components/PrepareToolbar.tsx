@@ -26,7 +26,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { WorkspaceAPI } from "../store/useWorkspace";
-import type { PrimitiveKind } from "../lib/geometry";
+import type { PrimitiveKind } from "@orca-cloud/react/lib/geometry";
 
 interface Props {
   ws: WorkspaceAPI;

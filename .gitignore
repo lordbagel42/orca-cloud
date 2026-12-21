@@ -6,7 +6,7 @@ node_modules/
 *.token
 __pycache__/
 *.pyc
-web/dist/
+apps/web/dist/
 
 .vercel/
 .env*.local

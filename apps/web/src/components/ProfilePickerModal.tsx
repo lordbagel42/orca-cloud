@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Search, X } from "lucide-react";
-import type { ProfileRef, ProfileSummary, VendorSummary } from "../types";
-import { getVendors, searchProfiles } from "../lib/api";
+import type { ProfileRef, ProfileSummary, VendorSummary } from "@orca-cloud/react/types";
+import { getVendors, searchProfiles } from "@orca-cloud/react/lib/api";
 
 interface Props {
   kind: "machine" | "process" | "filament";

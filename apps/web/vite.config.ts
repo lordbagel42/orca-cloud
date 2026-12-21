@@ -138,10 +138,14 @@ function orcaBundledDevPlugin(): Plugin {
       let pendingBuild: Promise<void> = runRebuild(false);
       await pendingBuild;
 
+      // The app's own sources plus the workspace packages it imports as source.
+      const watched = [path.resolve(rootDir, "src"), path.resolve(rootDir, "../../packages")];
+      server.watcher.add(watched[1]);
+
       let debounceTimer: ReturnType<typeof setTimeout> | null = null;
       const scheduleRebuild = (changedPath: string) => {
         const normalized = path.resolve(changedPath);
-        if (!normalized.startsWith(path.resolve(rootDir, "src")) && normalized !== path.resolve(rootDir, "index.html")) {
+        if (!watched.some((dir) => normalized.startsWith(dir + path.sep)) && normalized !== path.resolve(rootDir, "index.html")) {
           return;
         }
         if (debounceTimer) clearTimeout(debounceTimer);

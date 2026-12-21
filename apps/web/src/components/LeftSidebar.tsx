@@ -21,13 +21,13 @@ import {
 import type { WorkspaceAPI } from "../store/useWorkspace";
 import type { BambuCloudAPI } from "../store/useBambuCloud";
 import { mapBambuModelToMachineName } from "../lib/bambuApi";
-import { BED_TYPES, type BedType, type SubPartType } from "../types";
+import { BED_TYPES, type BedType, type SubPartType } from "@orca-cloud/react/types";
 import {
   FILAMENT_SWATCH_PALETTE,
   PROCESS_SETTINGS_SCHEMA,
   SETTING_TABS,
   type SettingDef,
-} from "../lib/settingsSchema";
+} from "@orca-cloud/react/lib/settingsSchema";
 import { ProfilePickerModal } from "./ProfilePickerModal";
 import {
   AllNativeSettingsModal,

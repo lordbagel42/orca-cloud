@@ -7,10 +7,11 @@
   },
   "scripts": {
     "slice": "node client/slice.mjs",
-    "check": "node --check client/slice.mjs && pnpm --dir web check",
-    "test": "node --test client/*.test.mjs && pnpm --dir web test",
-    "web:dev": "pnpm --dir web dev",
-    "web:build": "pnpm --dir web build",
+    "check": "node --check client/slice.mjs && pnpm -r check",
+    "test": "node --test client/*.test.mjs && pnpm -r test",
+    "web:dev": "pnpm --filter orca-cloud-web dev",
+    "web:build": "pnpm --filter orca-cloud-web build",
     "backend:test": "python3 -m unittest -v backend/test_server.py"
-  }
+  },
+  "packageManager": "pnpm@12.27.0"
 }

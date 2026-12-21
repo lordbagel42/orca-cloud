@@ -2,7 +2,8 @@
 
 Full-parity browser workspace (**Prepare**, **Preview**, **Device**, and **Calibration**, no accounts) backed by the unmodified official **OrcaSlicer v2.5.0** engine behind a bounded Python HTTP API.
 
-- Web UI (`web/`): React 19, TypeScript, Vite, Three.js, self-hosted Geist & Geist Mono, IndexedDB local autosave.
+- Web UI (`apps/web/`): React 19, TypeScript, Vite, Three.js, self-hosted Geist & Geist Mono, IndexedDB local autosave.
+- Shared library (`packages/orca-react/`): the React-free slicer code the web UI is built on (API client, geometry, G-code parsing, 3MF, toolpath rendering), on its way to an embeddable React component.
 - Native Engine API (`backend/`): Python 3 standard-library-only service (`backend/server.py`, `backend/configuration.py`, `backend/catalog.json.gz`) bundling all **72 vendors & 14,275 official OrcaSlicer 2.5.0 profiles**, STL & 3MF multi-object/multi-filament slicing, native mesh repair/auto-orient/inspect, and optional no-account mode (`AUTH_MODE=none`).
 - Live: https://orca.bagelindustries.com serves the web UI and the API (`/healthz`, `/openapi.json`, `/v1/presets`, `/v2/profiles`, `/v2/settings`), all on Vercel.
 
@@ -17,15 +18,15 @@ DATA_DIR=/tmp/orca-data AUTH_MODE=none HTTP_BIND=127.0.0.1:8080 python3 backend/
 Start the browser workspace:
 
 ```sh
-pnpm --dir web install
+pnpm install
 pnpm web:dev
 ```
 
-Or serve the production bundle directly from the backend (`STATIC_DIR=web/dist`):
+Or serve the production bundle directly from the backend (`STATIC_DIR=apps/web/dist`):
 
 ```sh
 pnpm web:build
-STATIC_DIR=web/dist DATA_DIR=/tmp/orca-data AUTH_MODE=none HTTP_BIND=0.0.0.0:8080 python3 backend/server.py
+STATIC_DIR=apps/web/dist DATA_DIR=/tmp/orca-data AUTH_MODE=none HTTP_BIND=0.0.0.0:8080 python3 backend/server.py
 ```
 
 The engine is the unmodified official [OrcaSlicer v2.5.0 release](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/v2.5.0). Its [source](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.5.0) and [AGPL-3.0 license](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.0/LICENSE.txt) remain upstream; this wrapper does not claim ownership of OrcaSlicer or its printer profiles.
@@ -34,7 +35,7 @@ The engine is the unmodified official [OrcaSlicer v2.5.0 release](https://github
 
 Everything runs in the Vercel project `orca-cloud` (team `raygen`), which serves https://orca.bagelindustries.com and https://orca-cloud.vercel.app. The root `vercel.json` defines two services and the public routes:
 
-- `web`: the Vite build of `web/`, served from Vercel's CDN with a single-page-app fallback.
+- `web`: the Vite build of `apps/web/`, served from Vercel's CDN with a single-page-app fallback.
 - `backend`: the `backend/` Dockerfile on Vercel's Container Runtime. It serves `/healthz`, `/openapi.json`, `/v1/*` and `/v2/*` with bearer keys, and `/api/*` without a key for the browser workspace (`OPEN_WEB_API=1`).
 - `/bambu-api/v1/*` is rewritten to bambu-api at https://bambuapi.raygen.dev for the paths the web UI uses.
 

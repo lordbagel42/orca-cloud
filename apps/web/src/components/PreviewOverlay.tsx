@@ -13,8 +13,8 @@ import {
   X,
 } from "lucide-react";
 import type { WorkspaceAPI } from "../store/useWorkspace";
-import type { PreviewColorScheme } from "../types";
-import { FEATURE_COLORS, formatDuration } from "../lib/gcode";
+import type { PreviewColorScheme } from "@orca-cloud/react/types";
+import { FEATURE_COLORS, formatDuration } from "@orca-cloud/react/lib/gcode";
 
 const COLOR_SCHEMES: Array<{ id: PreviewColorScheme; label: string }> = [
   { id: "line_type", label: "Line Type" },

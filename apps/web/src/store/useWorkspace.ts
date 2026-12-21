@@ -19,7 +19,7 @@ import type {
   SubPart,
   SubPartType,
   WorkspaceTab,
-} from "../types";
+} from "@orca-cloud/react/types";
 import {
   createConfiguration,
   download3mf,
@@ -35,7 +35,7 @@ import {
   stageMeshSTL,
   submitSliceJob,
   submitStagedSliceJob,
-} from "../lib/api";
+} from "@orca-cloud/react/lib/api";
 import {
   arrangeObjectsOnBed,
   createPrimitiveGeometry,
@@ -52,17 +52,17 @@ import {
   splitDisconnectedShells,
   transformPositions,
   uid,
-} from "../lib/geometry";
-import { createSubPart, exportPlateTo3MF, parse3MF } from "../lib/threemf";
-import { ALL_FEATURE_TYPES, parseGcode } from "../lib/gcode";
+} from "@orca-cloud/react/lib/geometry";
+import { createSubPart, exportPlateTo3MF, parse3MF } from "@orca-cloud/react/lib/threemf";
+import { ALL_FEATURE_TYPES, parseGcode } from "@orca-cloud/react/lib/gcode";
 import {
   deserializePlates,
   loadWorkspaceLocal,
   saveWorkspaceLocal,
   serializePlates,
-} from "../lib/storage";
-import { FILAMENT_SWATCH_PALETTE } from "../lib/settingsSchema";
-import { generateCalibrationModel, type CalibrationId } from "../lib/calibration";
+} from "@orca-cloud/react/lib/storage";
+import { FILAMENT_SWATCH_PALETTE } from "@orca-cloud/react/lib/settingsSchema";
+import { generateCalibrationModel, type CalibrationId } from "@orca-cloud/react/lib/calibration";
 
 const DEFAULT_PRINTER: ProfileRef = {
   vendor: "BBL",
