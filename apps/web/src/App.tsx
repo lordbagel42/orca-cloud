@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Printer } from "lucide-react";
-import { OrcaSlicer, useOrcaSlicer, type OrcaExtraTab } from "@orca-cloud/react";
+import { OrcaSlicer, useOrcaSlicer, type OrcaExtraTab } from "@lordbagel42/orca-react";
 import { useBambuCloud, type BambuCloudAPI } from "./store/useBambuCloud";
 import { useDevices, type DevicesAPI } from "./store/useDevices";
 import { DeviceView } from "./components/DeviceView";

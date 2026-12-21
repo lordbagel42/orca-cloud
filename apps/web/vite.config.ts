@@ -10,7 +10,7 @@ import react from "@vitejs/plugin-react";
 const backendTarget = process.env.ORCA_BACKEND_URL || "http://127.0.0.1:8080";
 const bambuApiTarget = process.env.BAMBU_API_URL || "https://bambuapi.raygen.dev";
 
-// Resolves @orca-cloud/react to its TypeScript source instead of its build, so the app needs no
+// Resolves @lordbagel42/orca-react to its TypeScript source instead of its build, so the app needs no
 // package build first and edits to the library reload like the app's own files.
 const sourceCondition = "orca-cloud-source";
 

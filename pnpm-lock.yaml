@@ -212,7 +212,7 @@ importers:
       '@fontsource-variable/geist-mono':
         specifier: ^5.2.5
         version: 5.3.1
-      '@orca-cloud/react':
+      '@lordbagel42/orca-react':
         specifier: workspace:*
         version: link:../../packages/orca-react
       fflate:
@@ -255,7 +255,7 @@ importers:
 
   examples/embed:
     dependencies:
-      '@orca-cloud/react':
+      '@lordbagel42/orca-react':
         specifier: workspace:*
         version: link:../../packages/orca-react
       react:

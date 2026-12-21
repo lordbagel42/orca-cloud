@@ -1,7 +1,7 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { OrcaSlicer, type OrcaSliceResult } from "@orca-cloud/react";
-import "@orca-cloud/react/styles.css";
+import { OrcaSlicer, type OrcaSliceResult } from "@lordbagel42/orca-react";
+import "@lordbagel42/orca-react/styles.css";
 import { atlantisTheme } from "./atlantisTheme";
 
 // A host page with a restricted slicer: Prepare and Preview only, no downloads, one plate, no engine

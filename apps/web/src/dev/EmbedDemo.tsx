@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { OrcaSlicer, type OrcaSliceResult } from "@orca-cloud/react";
+import { OrcaSlicer, type OrcaSliceResult } from "@lordbagel42/orca-react";
 
 // Dev-only example at /embed-demo: two <OrcaSlicer> instances inside a host layout that has its own
 // --accent. The right one is the "dumbed down" embed: Prepare and Preview only, no exports, one

@@ -10,7 +10,7 @@ The page uses the built package (`dist`), as an outside app would.
 
 ```sh
 pnpm install
-pnpm --filter @orca-cloud/react build
+pnpm --filter @lordbagel42/orca-react build
 pnpm --filter orca-cloud-example-embed build
 ORCA_API_KEY=… pnpm --filter orca-cloud-example-embed start
 ```

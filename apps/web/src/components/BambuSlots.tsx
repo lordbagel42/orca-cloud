@@ -1,5 +1,5 @@
 import { Cloud, RefreshCw } from "lucide-react";
-import type { WorkspaceAPI } from "@orca-cloud/react";
+import type { WorkspaceAPI } from "@lordbagel42/orca-react";
 import type { BambuCloudAPI } from "../store/useBambuCloud";
 import { mapBambuModelToMachineName } from "../lib/bambuApi";
 

@@ -1,4 +1,4 @@
-import type { OrcaTheme } from "@orca-cloud/react";
+import type { OrcaTheme } from "@lordbagel42/orca-react";
 
 // The Hack Club Atlantis reviewer theme ("dark oceanic"). Each token follows the page's own --oc-*
 // variable when the page defines it, and falls back to the same color when it does not.

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Cloud, Download, Loader2, Printer, RefreshCw, Send, X } from "lucide-react";
 import type { BambuCloudAPI } from "../store/useBambuCloud";
 import type { DevicesAPI } from "../store/useDevices";
-import type { WorkspaceAPI } from "@orca-cloud/react";
+import type { WorkspaceAPI } from "@lordbagel42/orca-react";
 import { sendSlicedPlateToBambuPrinter } from "../lib/bambuApi";
 import { createLocalDriver } from "../lib/devices";
 

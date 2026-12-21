@@ -8,7 +8,7 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@orca-cloud/react": "workspace:*",
+    "@lordbagel42/orca-react": "workspace:*",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

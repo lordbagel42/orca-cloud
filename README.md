@@ -3,7 +3,7 @@
 Full-parity browser workspace (**Prepare**, **Preview**, **Device**, and **Calibration**, no accounts) backed by the unmodified official **OrcaSlicer v2.5.0** engine behind a bounded HTTP API on Bun.
 
 - Web UI (`apps/web/`): React 19, TypeScript, Vite, Three.js, self-hosted Geist & Geist Mono, IndexedDB local autosave.
-- Embeddable library (`packages/orca-react/`, package `@orca-cloud/react`): the workspace as a configurable `<OrcaSlicer>` React component that other apps embed, plus the framework-free session, API client, geometry, G-code, 3MF and toolpath code. The web UI renders through it. See [packages/orca-react/README.md](packages/orca-react/README.md).
+- Embeddable library (`packages/orca-react/`, package `@lordbagel42/orca-react`): the workspace as a configurable `<OrcaSlicer>` React component that other apps embed, plus the framework-free session, API client, geometry, G-code, 3MF and toolpath code. The web UI renders through it. See [packages/orca-react/README.md](packages/orca-react/README.md).
 - Native Engine API (`apps/server/`, package `orca-cloud-server`): a TypeScript service on Bun with Hono routes (`apps/server/src/`, profile data in `apps/server/catalog.json.gz`) bundling all **72 vendors & 14,275 official OrcaSlicer 2.5.0 profiles**, STL & 3MF multi-object/multi-filament slicing, native mesh repair/auto-orient/inspect, and optional no-account mode (`AUTH_MODE=none`).
 - Live: https://orca.bagelindustries.com serves the web UI and the API (`/healthz`, `/openapi.json`, `/v1/presets`, `/v2/profiles`, `/v2/settings`), all on Vercel.
 
@@ -64,7 +64,7 @@ Browsers never hold the key. The host app forwards the library's requests from a
 
 ```ts
 // app/orca/[...path]/route.ts (Next.js); any Request => Response server works the same way.
-import { createOrcaForwarder } from "@orca-cloud/react/forward";
+import { createOrcaForwarder } from "@lordbagel42/orca-react/forward";
 
 const forward = createOrcaForwarder({ target: "https://orca.hackclub.dev", apiKey: process.env.ORCA_API_KEY!, prefix: "/orca" });
 export { forward as GET, forward as POST, forward as DELETE };
