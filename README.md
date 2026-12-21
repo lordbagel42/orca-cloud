@@ -3,7 +3,7 @@
 Full-parity browser workspace (**Prepare**, **Preview**, **Device**, and **Calibration**, no accounts) backed by the unmodified official **OrcaSlicer v2.5.0** engine behind a bounded HTTP API on Bun.
 
 - Web UI (`apps/web/`): React 19, TypeScript, Vite, Three.js, self-hosted Geist & Geist Mono, IndexedDB local autosave.
-- Shared library (`packages/orca-react/`): the React-free slicer code the web UI is built on (API client, geometry, G-code parsing, 3MF, toolpath rendering), on its way to an embeddable React component.
+- Embeddable library (`packages/orca-react/`, package `@orca-cloud/react`): the workspace as a configurable `<OrcaSlicer>` React component that other apps embed, plus the framework-free session, API client, geometry, G-code, 3MF and toolpath code. The web UI renders through it. See [packages/orca-react/README.md](packages/orca-react/README.md).
 - Native Engine API (`apps/server/`, package `orca-cloud-server`): a TypeScript service on Bun with Hono routes (`apps/server/src/`, profile data in `apps/server/catalog.json.gz`) bundling all **72 vendors & 14,275 official OrcaSlicer 2.5.0 profiles**, STL & 3MF multi-object/multi-filament slicing, native mesh repair/auto-orient/inspect, and optional no-account mode (`AUTH_MODE=none`).
 - Live: https://orca.bagelindustries.com serves the web UI and the API (`/healthz`, `/openapi.json`, `/v1/presets`, `/v2/profiles`, `/v2/settings`), all on Vercel.
 
@@ -71,6 +71,8 @@ export { forward as GET, forward as POST, forward as DELETE };
 ```
 
 It forwards only `/healthz`, `/v1/jobs…` and `/v2/…` (anything else is 404), streams bodies both ways, adds `Authorization: Bearer <apiKey>`, and drops the browser's cookies and Authorization header. `/v2/uploads` keeps working: the browser PUTs large models straight to the absolute Blob upload URL it returns.
+
+The page then renders `<OrcaSlicer api={{ baseUrl: "/orca" }} />` with whichever features it wants; [packages/orca-react/README.md](packages/orca-react/README.md) lists the props, slots and styling.
 
 ## Device tab
 
