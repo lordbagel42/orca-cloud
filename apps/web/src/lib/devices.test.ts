@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { unzipSync, zipSync } from "fflate";
-import { exportPlateTo3MF } from "@orca-cloud/react/lib/threemf";
-import type { Plate } from "@orca-cloud/react/types";
+import { exportPlateTo3MF } from "@orca-cloud/react";
+import type { Plate } from "@orca-cloud/react";
 import {
   ensureBambuPrinterModelId,
   mapBambuModelToMachineName,

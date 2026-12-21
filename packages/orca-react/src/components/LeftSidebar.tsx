@@ -2,15 +2,14 @@ import { useMemo, useState } from "react";
 import {
   Box,
   ChevronDown,
-  Cloud,
   Code2,
   Eye,
   EyeOff,
+  Lock,
   Minus,
   PaintBucket,
   Plus,
   Printer,
-  RefreshCw,
   RotateCcw,
   Search,
   Settings2,
@@ -18,16 +17,16 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { WorkspaceAPI } from "../store/useWorkspace";
-import type { BambuCloudAPI } from "../store/useBambuCloud";
-import { mapBambuModelToMachineName } from "../lib/bambuApi";
-import { BED_TYPES, type BedType, type SubPartType } from "@orca-cloud/react/types";
+import type { WorkspaceAPI } from "../useWorkspace";
+import { renderSlot, useOrcaSlicerProps } from "../context";
+import { sameProfile } from "../config";
+import { BED_TYPES, type BedType, type ProfileRef, type SubPartType } from "../types";
 import {
   FILAMENT_SWATCH_PALETTE,
   PROCESS_SETTINGS_SCHEMA,
   SETTING_TABS,
   type SettingDef,
-} from "@orca-cloud/react/lib/settingsSchema";
+} from "../lib/settingsSchema";
 import { ProfilePickerModal } from "./ProfilePickerModal";
 import {
   AllNativeSettingsModal,
@@ -36,15 +35,19 @@ import {
   PrinterEditorModal,
 } from "./ProfileEditorModal";
 
-export function LeftSidebar({
-  ws,
-  bambu,
-  onOpenBambuCloud,
-}: {
-  ws: WorkspaceAPI;
-  bambu: BambuCloudAPI;
-  onOpenBambuCloud: () => void;
-}) {
+const profileKey = (p: ProfileRef) => `${p.vendor}::${p.name}`;
+
+function parseProfileKey(value: string): ProfileRef | null {
+  const [vendor, ...rest] = value.split("::");
+  const name = rest.join("::");
+  return vendor && name ? { vendor, name } : null;
+}
+
+export function LeftSidebar({ ws }: { ws: WorkspaceAPI }) {
+  const { sidebarPrinterExtras, sidebarFilamentActions } = useOrcaSlicerProps();
+  const { profiles, visibleSettings: shownKeys, lockedSettings, advancedSettings } = ws.config;
+  const printerLocked = Boolean(profiles.lockPrinter);
+  const allowedPrinters = profiles.printers;
   const [picker, setPicker] = useState<
     | { kind: "machine" }
     | { kind: "process" }
@@ -67,6 +70,8 @@ export function LeftSidebar({
   }, [ws.processScope, ws.selectedObject, ws.selectedSubPart, ws.processOverrides]);
 
   const getSettingDisplayValue = (def: SettingDef): string => {
+    const locked = lockedSettings[def.key];
+    if (locked !== undefined) return Array.isArray(locked) ? locked[0] ?? "" : locked;
     const ov = activeOverrides[def.key];
     const base =
       ws.processScope === "objects"
@@ -82,8 +87,13 @@ export function LeftSidebar({
   const visibleSettings = useMemo(() => {
     const q = search.trim().toLowerCase();
     return PROCESS_SETTINGS_SCHEMA.filter((s) => {
-      if (!q && s.tab !== ws.settingTab) return false;
-      if (!ws.advancedMode && s.advanced && !q && activeOverrides[s.key] === undefined) return false;
+      if (shownKeys) {
+        // The host's list replaces the tabs and the Basic/Advanced filter.
+        if (!shownKeys.has(s.key)) return false;
+      } else {
+        if (!q && s.tab !== ws.settingTab) return false;
+        if (!ws.advancedMode && s.advanced && !q && activeOverrides[s.key] === undefined) return false;
+      }
       if (onlyModified && activeOverrides[s.key] === undefined) return false;
       if (q) {
         return (
@@ -99,7 +109,7 @@ export function LeftSidebar({
       }
       return true;
     });
-  }, [search, ws.settingTab, ws.advancedMode, onlyModified, activeOverrides, ws.processSettings, ws.processOverrides, ws.processScope]);
+  }, [search, ws.settingTab, ws.advancedMode, onlyModified, activeOverrides, ws.processSettings, ws.processOverrides, ws.processScope, shownKeys, lockedSettings]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, SettingDef[]>();
@@ -141,95 +151,81 @@ export function LeftSidebar({
             <span className="mono" style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
               {Math.round(ws.buildVolume[0])}×{Math.round(ws.buildVolume[1])}×{Math.round(ws.buildVolume[2])}
             </span>
-            <button
-              className="icon-btn icon-btn-sm"
-              title="Edit printer settings & machine G-code"
-              aria-label="Edit printer settings"
-              onClick={() => setEditingPrinter(true)}
-            >
-              <Settings2 size={13} />
-            </button>
+            {!printerLocked && (
+              <button
+                className="icon-btn icon-btn-sm"
+                title="Edit printer settings & machine G-code"
+                aria-label="Edit printer settings"
+                onClick={() => setEditingPrinter(true)}
+              >
+                <Settings2 size={13} />
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Browser-saved Bambu Cloud printers switcher (when connected) */}
-        {bambu.isConnected && bambu.state.printers.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 10.5, color: "var(--text-muted)" }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                <Cloud size={11} color="var(--accent-text)" /> My Bambu Printers
-              </span>
+        {renderSlot(sidebarPrinterExtras, ws)}
+
+        {printerLocked || (allowedPrinters && allowedPrinters.length < 2) ? (
+          <div className="profile-trigger" aria-label="Printer" title={`${ws.printer.vendor}: ${ws.printer.name}`}>
+            <span className="profile-trigger-label">{ws.printer.name}</span>
+            {printerLocked && <Lock size={12} color="var(--text-muted)" aria-label="Printer is fixed" />}
+          </div>
+        ) : allowedPrinters ? (
+          <select
+            className="select"
+            style={{ height: 28, fontSize: 12 }}
+            aria-label="Printer"
+            value={profileKey(ws.printer)}
+            onChange={(e) => {
+              const ref = parseProfileKey(e.target.value);
+              if (ref) ws.setPrinter(ref);
+            }}
+          >
+            {!allowedPrinters.some((p) => sameProfile(p, ws.printer)) && (
+              <option value={profileKey(ws.printer)}>{ws.printer.name}</option>
+            )}
+            {allowedPrinters.map((p) => (
+              <option key={profileKey(p)} value={profileKey(p)}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <>
+            {/* Quick official Bambu Lab printer switcher (A1 mini & P1S) + Browse all 72 vendors */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
               <button
-                className="btn btn-ghost"
-                style={{ height: 18, padding: "0 4px", fontSize: 10.5 }}
-                onClick={onOpenBambuCloud}
+                className={`btn btn-sm ${ws.printer.name.startsWith("Bambu Lab A1 mini") ? "btn-primary" : ""}`}
+                style={{ height: 24, fontSize: 11 }}
+                onClick={() => ws.setPrinter({ vendor: "BBL", name: "Bambu Lab A1 mini 0.4 nozzle" })}
+                title="Switch to Bambu Lab A1 mini (180×180×180, official bed model & profiles)"
               >
-                Manage
+                A1 mini
+              </button>
+              <button
+                className={`btn btn-sm ${ws.printer.name.startsWith("Bambu Lab P1S") ? "btn-primary" : ""}`}
+                style={{ height: 24, fontSize: 11 }}
+                onClick={() => ws.setPrinter({ vendor: "BBL", name: "Bambu Lab P1S 0.4 nozzle" })}
+                title="Switch to Bambu Lab P1S (256×256×250, official bed model & profiles)"
+              >
+                P1S
               </button>
             </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-              {bambu.state.printers.map((bp) => {
-                const active = bambu.selectedPrinter?.serial === bp.serial;
-                const live = bambu.state.printerStates[bp.serial];
-                return (
-                  <button
-                    key={bp.serial}
-                    className={`btn btn-sm ${active ? "btn-primary" : ""}`}
-                    style={{ height: 24, fontSize: 11, padding: "0 8px", flex: "1 1 auto" }}
-                    onClick={() => {
-                      bambu.selectPrinter(bp.serial);
-                      const machineName = mapBambuModelToMachineName(bp.model, live?.nozzleDiameter);
-                      ws.setPrinter({ vendor: "BBL", name: machineName });
-                    }}
-                    title={`${bp.name} (${bp.model}) · ${bp.online ? live?.gcodeState || bp.status || "Online" : "Offline"}`}
-                  >
-                    <span
-                      className={`status-dot ${bp.online ? "" : "offline"}`}
-                      style={{
-                        width: 6,
-                        height: 6,
-                        ...(active && bp.online ? { background: "var(--accent-fg)" } : {}),
-                      }}
-                    />
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{bp.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+
+            <button
+              className="profile-trigger"
+              onClick={() => setPicker({ kind: "machine" })}
+              title={`${ws.printer.vendor}: ${ws.printer.name} — click to browse all official printers`}
+            >
+              <span className="profile-trigger-label">{ws.printer.name}</span>
+              <ChevronDown size={13} color="var(--text-muted)" />
+            </button>
+          </>
         )}
 
-        {/* Quick official Bambu Lab printer switcher (A1 mini & P1S) + Browse all 72 vendors */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
-          <button
-            className={`btn btn-sm ${ws.printer.name.startsWith("Bambu Lab A1 mini") ? "btn-primary" : ""}`}
-            style={{ height: 24, fontSize: 11 }}
-            onClick={() => ws.setPrinter({ vendor: "BBL", name: "Bambu Lab A1 mini 0.4 nozzle" })}
-            title="Switch to Bambu Lab A1 mini (180×180×180, official bed model & profiles)"
-          >
-            A1 mini
-          </button>
-          <button
-            className={`btn btn-sm ${ws.printer.name.startsWith("Bambu Lab P1S") ? "btn-primary" : ""}`}
-            style={{ height: 24, fontSize: 11 }}
-            onClick={() => ws.setPrinter({ vendor: "BBL", name: "Bambu Lab P1S 0.4 nozzle" })}
-            title="Switch to Bambu Lab P1S (256×256×250, official bed model & profiles)"
-          >
-            P1S
-          </button>
-        </div>
-
-        <button
-          className="profile-trigger"
-          onClick={() => setPicker({ kind: "machine" })}
-          title={`${ws.printer.vendor}: ${ws.printer.name} — click to browse all official printers`}
-        >
-          <span className="profile-trigger-label">{ws.printer.name}</span>
-          <ChevronDown size={13} color="var(--text-muted)" />
-        </button>
-
         {/* Official nozzle diameter variants for the active printer model */}
-        {ws.compatibleProfiles && ws.compatibleProfiles.nozzle_variants.length > 1 && (
+        {!printerLocked && !allowedPrinters && ws.compatibleProfiles && ws.compatibleProfiles.nozzle_variants.length > 1 && (
           <div className="field-row">
             <span className="field-label">Nozzle</span>
             <div style={{ display: "inline-flex", gap: 4 }}>
@@ -276,29 +272,7 @@ export function LeftSidebar({
             <PaintBucket size={13} /> Filaments ({ws.filaments.length})
           </span>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
-            {bambu.isConnected && bambu.selectedPrinter && (
-              <button
-                className="btn btn-sm"
-                style={{ height: 22, padding: "0 6px", fontSize: 11 }}
-                disabled={bambu.syncingSerial === bambu.selectedPrinter.serial}
-                onClick={async () => {
-                  const sn = bambu.selectedPrinter!.serial;
-                  const live = (await bambu.refreshPrinterState(sn, true)) || bambu.state.printerStates[sn];
-                  if (live?.amsTrays?.length) {
-                    ws.syncFilamentsFromAms(live.amsTrays);
-                  } else {
-                    ws.notify("No loaded AMS or external spool filaments reported by printer", "info");
-                  }
-                }}
-                title={`Sync loaded AMS filaments from ${bambu.selectedPrinter.name}`}
-              >
-                <RefreshCw
-                  size={10}
-                  className={bambu.syncingSerial === bambu.selectedPrinter.serial ? "spin" : ""}
-                />
-                AMS
-              </button>
-            )}
+            {renderSlot(sidebarFilamentActions, ws)}
             {ws.filaments.length > 1 && (
               <button
                 className="btn btn-sm"
@@ -360,7 +334,27 @@ export function LeftSidebar({
                 </div>
               )}
 
-              {ws.compatibleProfiles && ws.compatibleProfiles.filaments.length > 0 ? (
+              {profiles.filaments ? (
+                <select
+                  className="select"
+                  style={{ height: 26, flex: 1, minWidth: 0, fontSize: 11.5 }}
+                  aria-label={`Filament ${idx + 1} preset`}
+                  value={profileKey(slot.profile)}
+                  onChange={(e) => {
+                    const ref = parseProfileKey(e.target.value);
+                    if (ref) ws.updateFilamentSlot(slot.id, { profile: ref, overrides: {} });
+                  }}
+                >
+                  {!profiles.filaments.some((f) => sameProfile(f, slot.profile)) && (
+                    <option value={profileKey(slot.profile)}>{slot.profile.name}</option>
+                  )}
+                  {profiles.filaments.map((f) => (
+                    <option key={profileKey(f)} value={profileKey(f)}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              ) : ws.compatibleProfiles && ws.compatibleProfiles.filaments.length > 0 ? (
                 <select
                   className="select"
                   style={{ height: 26, flex: 1, minWidth: 0, fontSize: 11.5 }}
@@ -412,14 +406,16 @@ export function LeftSidebar({
                 </button>
               )}
 
-              <button
-                className="icon-btn icon-btn-sm"
-                title="Browse all 14,275 official filament profiles"
-                aria-label={`Browse all filaments for slot ${idx + 1}`}
-                onClick={() => setPicker({ kind: "filament", slotId: slot.id })}
-              >
-                <Search size={12} />
-              </button>
+              {!profiles.filaments && (
+                <button
+                  className="icon-btn icon-btn-sm"
+                  title="Browse all 14,275 official filament profiles"
+                  aria-label={`Browse all filaments for slot ${idx + 1}`}
+                  onClick={() => setPicker({ kind: "filament", slotId: slot.id })}
+                >
+                  <Search size={12} />
+                </button>
+              )}
 
               <button
                 className="icon-btn icon-btn-sm"
@@ -452,39 +448,66 @@ export function LeftSidebar({
             <SlidersHorizontal size={13} /> Process
           </span>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <label
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 5,
-                fontSize: 11,
-                color: "var(--text-secondary)",
-                cursor: "pointer",
-              }}
-            >
-              <span>Advanced</span>
-              <button
-                role="switch"
-                aria-checked={ws.advancedMode}
-                className="toggle-btn"
-                onClick={() => ws.setAdvancedMode((v) => !v)}
+            {advancedSettings && !shownKeys && (
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  fontSize: 11,
+                  color: "var(--text-secondary)",
+                  cursor: "pointer",
+                }}
               >
-                <span className="toggle-thumb" />
+                <span>Advanced</span>
+                <button
+                  role="switch"
+                  aria-checked={ws.advancedMode}
+                  className="toggle-btn"
+                  onClick={() => ws.setAdvancedMode((v) => !v)}
+                >
+                  <span className="toggle-thumb" />
+                </button>
+              </label>
+            )}
+            {advancedSettings && (
+              <button
+                className="icon-btn icon-btn-sm"
+                title="Browse all 750+ native OrcaSlicer keys"
+                aria-label="All native settings"
+                onClick={() => setAllKeysOpen(true)}
+              >
+                <Code2 size={13} />
               </button>
-            </label>
-            <button
-              className="icon-btn icon-btn-sm"
-              title="Browse all 750+ native OrcaSlicer keys"
-              aria-label="All native settings"
-              onClick={() => setAllKeysOpen(true)}
-            >
-              <Code2 size={13} />
-            </button>
+            )}
           </div>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-          {ws.compatibleProfiles && ws.compatibleProfiles.processes.length > 0 ? (
+          {profiles.processes ? (
+            <select
+              className="select"
+              style={{ height: 28, flex: 1, minWidth: 0, fontSize: 12 }}
+              aria-label="Compatible process preset"
+              value={profileKey(ws.process)}
+              onChange={(e) => {
+                const ref = parseProfileKey(e.target.value);
+                if (ref) {
+                  ws.setProcess(ref);
+                  ws.setProcessOverrides({});
+                }
+              }}
+            >
+              {!profiles.processes.some((p) => sameProfile(p, ws.process)) && (
+                <option value={profileKey(ws.process)}>{ws.process.name}</option>
+              )}
+              {profiles.processes.map((p) => (
+                <option key={profileKey(p)} value={profileKey(p)}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          ) : ws.compatibleProfiles && ws.compatibleProfiles.processes.length > 0 ? (
             <select
               className="select"
               style={{ height: 28, flex: 1, minWidth: 0, fontSize: 12 }}
@@ -523,14 +546,16 @@ export function LeftSidebar({
               <ChevronDown size={13} color="var(--text-muted)" />
             </button>
           )}
-          <button
-            className="icon-btn icon-btn-sm"
-            title="Browse all official process profiles"
-            aria-label="Browse all process profiles"
-            onClick={() => setPicker({ kind: "process" })}
-          >
-            <Search size={12} />
-          </button>
+          {!profiles.processes && (
+            <button
+              className="icon-btn icon-btn-sm"
+              title="Browse all official process profiles"
+              aria-label="Browse all process profiles"
+              onClick={() => setPicker({ kind: "process" })}
+            >
+              <Search size={12} />
+            </button>
+          )}
         </div>
 
         {/* Global | Objects Toggle */}
@@ -697,7 +722,7 @@ export function LeftSidebar({
         </div>
 
         {/* 6 OrcaSlicer Process Setting Tabs */}
-        {!search.trim() && (
+        {!search.trim() && !shownKeys && (
           <div className="setting-tabs" role="tablist" aria-label="Process setting category">
             {SETTING_TABS.map((st) => (
               <button
@@ -725,12 +750,14 @@ export function LeftSidebar({
             <div key={groupName} className="setting-group">
               <div className="setting-group-title">{groupName}</div>
               {defs.map((def) => {
-                const isModified = activeOverrides[def.key] !== undefined;
+                const isLocked = lockedSettings[def.key] !== undefined;
+                const isModified = !isLocked && activeOverrides[def.key] !== undefined;
                 const val = getSettingDisplayValue(def);
                 return (
-                  <div key={def.key} className="field-row" title={def.description}>
+                  <div key={def.key} className="field-row" title={isLocked ? `${def.description ?? def.label} (fixed)` : def.description}>
                     <span className={`field-label ${isModified ? "modified" : ""}`}>
                       <span className="field-label-text">{def.label}</span>
+                      {isLocked && <Lock size={10} color="var(--text-muted)" aria-label="Fixed value" />}
                       {isModified && (
                         <button
                           className="icon-btn icon-btn-sm"
@@ -749,6 +776,7 @@ export function LeftSidebar({
                         role="switch"
                         aria-label={def.label}
                         aria-checked={val === "1" || val === "true"}
+                        disabled={isLocked}
                         className="toggle-btn"
                         onClick={() => ws.setSettingValue(def.key, val === "1" || val === "true" ? "0" : "1")}
                       >
@@ -762,6 +790,7 @@ export function LeftSidebar({
                         style={{ width: 138 }}
                         aria-label={def.label}
                         value={val}
+                        disabled={isLocked}
                         onChange={(e) => ws.setSettingValue(def.key, e.target.value)}
                       >
                         {!def.options?.some((o) => o.value === val) && val && (
@@ -783,6 +812,7 @@ export function LeftSidebar({
                           step={def.step ?? 1}
                           min={def.min}
                           max={def.max}
+                          disabled={isLocked}
                           value={def.type === "percent" ? val.replace(/%$/, "") : val}
                           onChange={(e) => {
                             const raw = e.target.value;
@@ -799,6 +829,7 @@ export function LeftSidebar({
                         style={{ width: 138 }}
                         aria-label={def.label}
                         value={val}
+                        disabled={isLocked}
                         onChange={(e) => ws.setSettingValue(def.key, e.target.value)}
                       />
                     )}

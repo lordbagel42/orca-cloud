@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { RotateCcw, Search, X } from "lucide-react";
-import type { FilamentSlot, OrcaSettingsMap } from "@orca-cloud/react/types";
-import type { NativeSettingsCatalog, OrcaApi } from "@orca-cloud/react/lib/api";
-import { FILAMENT_EDIT_FIELDS } from "@orca-cloud/react/lib/settingsSchema";
+import type { FilamentSlot, OrcaSettingsMap } from "../types";
+import type { NativeSettingsCatalog, OrcaApi } from "../lib/api";
+import { FILAMENT_EDIT_FIELDS } from "../lib/settingsSchema";
 
 export function FilamentEditorModal({
   api,

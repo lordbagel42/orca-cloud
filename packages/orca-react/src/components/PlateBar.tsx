@@ -1,5 +1,5 @@
 import { Copy, Layers, Plus, Trash2 } from "lucide-react";
-import type { WorkspaceAPI } from "../store/useWorkspace";
+import type { WorkspaceAPI } from "../useWorkspace";
 
 export function PlateBar({ ws }: { ws: WorkspaceAPI }) {
   const [bw, bd, bh] = ws.buildVolume;
@@ -8,11 +8,12 @@ export function PlateBar({ ws }: { ws: WorkspaceAPI }) {
   const syncingCount = visibleObjs.filter((o) => o.meshSyncState === "syncing").length;
   const syncedCount = visibleObjs.filter((o) => o.meshSyncState === "synced").length;
   const allSynced = visibleObjs.length > 0 && syncedCount === visibleObjs.length;
+  const { multiPlate } = ws.config;
 
   return (
     <footer className="plate-bar">
       <div className="plate-tabs">
-        {ws.plates.map((p) => {
+        {(multiPlate ? ws.plates : [ws.activePlate]).map((p) => {
           const active = p.id === ws.activePlateId;
           return (
             <div key={p.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
@@ -30,7 +31,7 @@ export function PlateBar({ ws }: { ws: WorkspaceAPI }) {
                   {p.objects.length}
                 </span>
               </button>
-              {active && ws.plates.length > 1 && (
+              {multiPlate && active && ws.plates.length > 1 && (
                 <button
                   className="icon-btn icon-btn-sm"
                   title={`Delete ${p.name}`}
@@ -44,17 +45,21 @@ export function PlateBar({ ws }: { ws: WorkspaceAPI }) {
           );
         })}
 
-        <button className="icon-btn icon-btn-sm" title="Add new plate" aria-label="Add new plate" onClick={ws.addPlate}>
-          <Plus size={13} />
-        </button>
-        <button
-          className="icon-btn icon-btn-sm"
-          title="Duplicate active plate"
-          aria-label="Duplicate active plate"
-          onClick={ws.duplicateActivePlate}
-        >
-          <Copy size={12} />
-        </button>
+        {multiPlate && (
+          <button className="icon-btn icon-btn-sm" title="Add new plate" aria-label="Add new plate" onClick={ws.addPlate}>
+            <Plus size={13} />
+          </button>
+        )}
+        {multiPlate && (
+          <button
+            className="icon-btn icon-btn-sm"
+            title="Duplicate active plate"
+            aria-label="Duplicate active plate"
+            onClick={ws.duplicateActivePlate}
+          >
+            <Copy size={12} />
+          </button>
+        )}
       </div>
 
       <div className="plate-bar-meta">

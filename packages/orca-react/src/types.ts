@@ -1,4 +1,5 @@
-export type WorkspaceTab = "prepare" | "preview" | "calibration" | "device";
+/** A built-in workspace tab or the id of a host's extra tab. */
+export type WorkspaceTab = "prepare" | "preview" | "calibration" | (string & {});
 
 export type SettingTabId =
   | "quality"

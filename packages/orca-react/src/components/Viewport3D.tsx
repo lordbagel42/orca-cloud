@@ -3,17 +3,17 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import { ChevronRight } from "lucide-react";
-import type { WorkspaceAPI } from "../store/useWorkspace";
-import type { BedType, GcodeFeatureType, ParsedGcode, SceneObject, SubPartType } from "@orca-cloud/react/types";
+import type { CameraPresetId, WorkspaceAPI } from "../useWorkspace";
+import type { BedType, GcodeFeatureType, ParsedGcode, SceneObject, SubPartType } from "../types";
 import {
   computeLayOnFaceRotation,
   getObjectWorldBounds,
   groundObjectPosition,
   type PrimitiveKind,
-} from "@orca-cloud/react/lib/geometry";
-import { INDEX_TO_FEATURE } from "@orca-cloud/react/lib/gcode";
-import { loadPrinterAssetSTL, loadPrinterAssetSVG } from "@orca-cloud/react/lib/printerAssets";
-import { VGCodeRenderer } from "@orca-cloud/react/lib/vgcodeRenderer";
+} from "../lib/geometry";
+import { INDEX_TO_FEATURE } from "../lib/gcode";
+import { loadPrinterAssetSTL, loadPrinterAssetSVG } from "../lib/printerAssets";
+import { VGCodeRenderer } from "../lib/vgcodeRenderer";
 import {
   createOrcaHotbedMaterial,
   createOrcaModelMaterial,
@@ -22,7 +22,7 @@ import {
   OrcaPostPipeline,
   saveViewportRenderConfig,
   type OrcaViewportRenderConfig,
-} from "@orca-cloud/react/lib/orcaShaders";
+} from "../lib/orcaShaders";
 import {
   actionForV3dk,
   applyOrcaMotion,
@@ -35,8 +35,8 @@ import {
   type SpaceMouseAction,
   type SpaceMouseParams,
   type SpaceMouseStatus,
-} from "@orca-cloud/react/lib/spacemouse";
-import { canConnectWithoutPrompt, NavlibClient, type NavlibCommand, type NavlibState } from "@orca-cloud/react/lib/navlib";
+} from "../lib/spacemouse";
+import { canConnectWithoutPrompt, NavlibClient, type NavlibCommand, type NavlibState } from "../lib/navlib";
 
 /** Orca commands offered to the 3Dconnexion driver, so users can put them on device buttons. Each runs its shortcut. */
 const DRIVER_COMMANDS: Array<NavlibCommand & { key: string; ctrl?: boolean; shift?: boolean }> = [
@@ -66,11 +66,6 @@ const DRIVER_COMMANDS: Array<NavlibCommand & { key: string; ctrl?: boolean; shif
   { id: "layer_down", label: "Layer down", description: "Step one layer down (Preview)", key: "ArrowDown" },
   { id: "escape", label: "Escape", description: "Back to Select / close menu", key: "Escape" },
 ];
-
-/** Run an app shortcut as if typed; the workspace listens for keys on window. */
-function pressShortcut(key: string, mods: { ctrl?: boolean; shift?: boolean } = {}) {
-  window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: mods.ctrl, shiftKey: mods.shift, bubbles: true }));
-}
 
 /** Navlib's frame is x right, y up, z toward the viewer; Orca's world is Z-up with +Y into the screen in Front view. */
 const NAVLIB_COORDINATE_SYSTEM = [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1];
@@ -288,7 +283,6 @@ function buildObjectBufferGeometry(
   return geom;
 }
 
-type CameraPresetId = "iso" | "top" | "bottom" | "front" | "back" | "left" | "right" | "fit";
 
 interface ContextMenuState {
   x: number;
@@ -330,13 +324,7 @@ function createStudioBackdropTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function Viewport3D({
-  ws,
-  onTriggerFileImport,
-}: {
-  ws: WorkspaceAPI;
-  onTriggerFileImport?: () => void;
-}) {
+export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -868,7 +856,7 @@ export function Viewport3D({
     const runSpaceMouseAction = (action: SpaceMouseAction, heldMs = 0) => {
       switch (action.type) {
         case "view":
-          window.dispatchEvent(new CustomEvent("orca-camera-preset", { detail: action.view }));
+          wsRef.current.requestCameraPreset(action.view);
           break;
         case "roll":
           // Turning the camera counterclockwise about its view axis turns the model clockwise on screen.
@@ -877,7 +865,7 @@ export function Viewport3D({
           freeCameraRef.current = true;
           break;
         case "key":
-          pressShortcut(action.key);
+          wsRef.current.runShortcut(action.key);
           break;
         case "menu":
           setRenderPopOpen(false);
@@ -1056,7 +1044,7 @@ export function Viewport3D({
               return true;
             case "commands.activeCommand": {
               const cmd = DRIVER_COMMANDS.find((c) => c.id === value);
-              if (cmd) pressShortcut(cmd.key, cmd);
+              if (cmd) wsRef.current.runShortcut(cmd.key, cmd);
               return true;
             }
             // The driver performs its own keys (views, Fit, menu); assigned Orca commands arrive as activeCommand.
@@ -1754,15 +1742,8 @@ export function Viewport3D({
     ctrl.update();
   }, []);
 
-  // Listen to global camera preset hotkey events (0-6, Shift+F)
-  useEffect(() => {
-    const onCam = (ev: Event) => {
-      const preset = (ev as CustomEvent<CameraPresetId>).detail;
-      if (preset) setCameraPreset(preset);
-    };
-    window.addEventListener("orca-camera-preset", onCam);
-    return () => window.removeEventListener("orca-camera-preset", onCam);
-  }, [setCameraPreset]);
+  // Camera presets requested by this instance's hotkeys (0-6, Shift+F) and 3D mouse buttons
+  useEffect(() => ws.onCameraPreset(setCameraPreset), [ws.onCameraPreset, setCameraPreset]);
 
   // Dismiss SpaceMouse and Viewport Shading popovers on outside click
   useEffect(() => {
@@ -1804,6 +1785,7 @@ export function Viewport3D({
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      if (!wsRef.current.acceptsShortcut(e)) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "m") {
         e.preventDefault();
         setRenderPopOpen(false);
@@ -1859,32 +1841,39 @@ export function Viewport3D({
   };
 
   const openSubmenu = (id: string, el: HTMLElement) => {
-    const rect = el.getBoundingClientRect();
+    // Fixed popovers are positioned relative to the instance root.
+    const root = ws.rootRect();
+    const r = el.getBoundingClientRect();
+    const rect = { left: r.left - root.left, right: r.right - root.left, top: r.top - root.top };
     const subW = 204;
-    const openLeft = rect.right + subW + 8 > window.innerWidth;
+    const openLeft = rect.right + subW + 8 > root.width;
     const left = openLeft ? Math.max(8, rect.left - subW - 4) : rect.right + 4;
-    const top = Math.max(8, Math.min(window.innerHeight - 240, rect.top - 4));
+    const top = Math.max(8, Math.min(root.height - 240, rect.top - 4));
     setSubmenu({ id, top, left });
   };
 
   const ctxObject = ctxMenu?.objectId
     ? ws.activePlate.objects.find((o) => o.id === ctxMenu.objectId) || null
     : null;
-  const ctxLeft = ctxMenu ? Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 238)) : 0;
-  const ctxTop = ctxMenu
-    ? Math.max(8, Math.min(ctxMenu.y, window.innerHeight - (ctxObject ? 490 : 340)))
+  const ctxRoot = ctxMenu ? ws.rootRect() : null;
+  const ctxLeft = ctxMenu && ctxRoot ? Math.max(8, Math.min(ctxMenu.x - ctxRoot.left, ctxRoot.width - 238)) : 0;
+  const ctxTop = ctxMenu && ctxRoot
+    ? Math.max(8, Math.min(ctxMenu.y - ctxRoot.top, ctxRoot.height - (ctxObject ? 490 : 340)))
     : 0;
+  const cfg = ws.config;
 
   return (
     <div
       className="viewport-canvas-host"
       ref={hostRef}
       onDragOver={(e) => {
+        if (!cfg.import) return;
         e.preventDefault();
         setDragOver(true);
       }}
       onDragLeave={() => setDragOver(false)}
       onDrop={(e) => {
+        if (!cfg.import) return;
         e.preventDefault();
         setDragOver(false);
         if (e.dataTransfer.files?.length) ws.importFiles(e.dataTransfer.files);
@@ -2139,41 +2128,53 @@ export function Viewport3D({
                 </span>
               </div>
 
-              <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.cloneSelected(1); closeCtx(); }}>
-                <span>Clone</span><span className="kbd">Ctrl+K</span>
-              </button>
-              <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.cloneSelected(3); closeCtx(); }}>
-                <span>Clone ×4 Grid</span>
-              </button>
+              {cfg.tools.has("clone") && (
+                <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.cloneSelected(1); closeCtx(); }}>
+                  <span>Clone</span><span className="kbd">Ctrl+K</span>
+                </button>
+              )}
+              {cfg.tools.has("clone") && (
+                <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.cloneSelected(3); closeCtx(); }}>
+                  <span>Clone ×4 Grid</span>
+                </button>
+              )}
               <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.centerSelected(); closeCtx(); }}>
                 <span>Center on Bed</span>
               </button>
               <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.dropSelectedToBed(); closeCtx(); }}>
                 <span>Drop to Bed (Z=0)</span>
               </button>
-              <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.setTool("lay_on_face"); closeCtx(); }}>
-                <span>Lay on Face</span><span className="kbd">F</span>
-              </button>
-              <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.autoOrientSelectedNative(); closeCtx(); }}>
-                <span>Auto-Orient</span><span className="kbd">O</span>
-              </button>
+              {cfg.tools.has("lay_on_face") && (
+                <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.setTool("lay_on_face"); closeCtx(); }}>
+                  <span>Lay on Face</span><span className="kbd">F</span>
+                </button>
+              )}
+              {cfg.tools.has("orient") && (
+                <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.autoOrientSelectedNative(); closeCtx(); }}>
+                  <span>Auto-Orient</span><span className="kbd">O</span>
+                </button>
+              )}
 
               <div className="menu-sep" />
 
-              <button
-                className="menu-item"
-                onMouseEnter={(e) => openSubmenu("mirror", e.currentTarget)}
-                onClick={(e) => openSubmenu("mirror", e.currentTarget)}
-              >
-                <span>Mirror</span><ChevronRight size={13} />
-              </button>
-              <button
-                className="menu-item"
-                onMouseEnter={(e) => openSubmenu("split", e.currentTarget)}
-                onClick={(e) => openSubmenu("split", e.currentTarget)}
-              >
-                <span>Split / Cut</span><ChevronRight size={13} />
-              </button>
+              {cfg.tools.has("mirror") && (
+                <button
+                  className="menu-item"
+                  onMouseEnter={(e) => openSubmenu("mirror", e.currentTarget)}
+                  onClick={(e) => openSubmenu("mirror", e.currentTarget)}
+                >
+                  <span>Mirror</span><ChevronRight size={13} />
+                </button>
+              )}
+              {(cfg.tools.has("split") || cfg.tools.has("cut")) && (
+                <button
+                  className="menu-item"
+                  onMouseEnter={(e) => openSubmenu("split", e.currentTarget)}
+                  onClick={(e) => openSubmenu("split", e.currentTarget)}
+                >
+                  <span>Split / Cut</span><ChevronRight size={13} />
+                </button>
+              )}
               <button
                 className="menu-item"
                 onMouseEnter={(e) => openSubmenu("modifier", e.currentTarget)}
@@ -2191,15 +2192,21 @@ export function Viewport3D({
 
               <div className="menu-sep" />
 
-              <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.setTool("variable_layer"); closeCtx(); }}>
-                <span>Variable Layer Height</span><span className="kbd">V</span>
-              </button>
-              <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.repairSelectedNative(); closeCtx(); }}>
-                <span>Fix Model (Repair)</span>
-              </button>
-              <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.exportSelectedObjectSTL(); closeCtx(); }}>
-                <span>Export as STL…</span>
-              </button>
+              {cfg.tools.has("variable_layer") && (
+                <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.setTool("variable_layer"); closeCtx(); }}>
+                  <span>Variable Layer Height</span><span className="kbd">V</span>
+                </button>
+              )}
+              {cfg.tools.has("repair") && (
+                <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.repairSelectedNative(); closeCtx(); }}>
+                  <span>Fix Model (Repair)</span>
+                </button>
+              )}
+              {cfg.exports.stl && (
+                <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.exportSelectedObjectSTL(); closeCtx(); }}>
+                  <span>Export as STL…</span>
+                </button>
+              )}
               <button
                 className="menu-item"
                 onMouseEnter={() => setSubmenu(null)}
@@ -2230,12 +2237,16 @@ export function Viewport3D({
 
               {submenu?.id === "split" && (
                 <div className="ctx-submenu-panel" style={{ top: submenu.top, left: submenu.left }}>
-                  <button className="menu-item" onClick={() => { ws.splitSelectedToObjects(); closeCtx(); }}>
-                    <span>Split to Objects</span>
-                  </button>
-                  <button className="menu-item" onClick={() => { ws.setTool("cut"); closeCtx(); }}>
-                    <span>Cut at Plane</span><span className="kbd">C</span>
-                  </button>
+                  {cfg.tools.has("split") && (
+                    <button className="menu-item" onClick={() => { ws.splitSelectedToObjects(); closeCtx(); }}>
+                      <span>Split to Objects</span>
+                    </button>
+                  )}
+                  {cfg.tools.has("cut") && (
+                    <button className="menu-item" onClick={() => { ws.setTool("cut"); closeCtx(); }}>
+                      <span>Cut at Plane</span><span className="kbd">C</span>
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -2261,9 +2272,11 @@ export function Viewport3D({
                   <button className="menu-item" onClick={() => { ws.addSubPartToSelected("support_blocker", "cube"); closeCtx(); }}>
                     <span>Support Blocker</span>
                   </button>
-                  <button className="menu-item" onClick={() => { ws.setTool("paint_support"); closeCtx(); }}>
-                    <span>Paint Supports</span><span className="kbd">L</span>
-                  </button>
+                  {cfg.tools.has("paint_support") && (
+                    <button className="menu-item" onClick={() => { ws.setTool("paint_support"); closeCtx(); }}>
+                      <span>Paint Supports</span><span className="kbd">L</span>
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -2307,35 +2320,43 @@ export function Viewport3D({
 
               {ws.tab === "prepare" && (
                 <>
-                  <button
-                    className="menu-item"
-                    onMouseEnter={(e) => openSubmenu("add_primitive", e.currentTarget)}
-                    onClick={(e) => openSubmenu("add_primitive", e.currentTarget)}
-                  >
-                    <span>Add Primitive</span><ChevronRight size={13} />
-                  </button>
-                  {onTriggerFileImport && (
-                    <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { closeCtx(); onTriggerFileImport(); }}>
+                  {cfg.primitives && (
+                    <button
+                      className="menu-item"
+                      onMouseEnter={(e) => openSubmenu("add_primitive", e.currentTarget)}
+                      onClick={(e) => openSubmenu("add_primitive", e.currentTarget)}
+                    >
+                      <span>Add Primitive</span><ChevronRight size={13} />
+                    </button>
+                  )}
+                  {cfg.import && (
+                    <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { closeCtx(); ws.openImportDialog(); }}>
                       <span>Import STL / OBJ / 3MF…</span><span className="kbd">Ctrl+I</span>
                     </button>
                   )}
 
                   <div className="menu-sep" />
 
-                  <button
-                    className="menu-item"
-                    disabled={ws.activePlate.objects.length === 0}
-                    onMouseEnter={() => setSubmenu(null)}
-                    onClick={() => { ws.arrangeActivePlate(); closeCtx(); }}
-                  >
-                    <span>Arrange All Objects</span><span className="kbd">A</span>
-                  </button>
-                  <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.addPlate(); closeCtx(); }}>
-                    <span>Add New Plate</span>
-                  </button>
-                  <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.duplicateActivePlate(); closeCtx(); }}>
-                    <span>Duplicate Plate</span>
-                  </button>
+                  {cfg.tools.has("arrange") && (
+                    <button
+                      className="menu-item"
+                      disabled={ws.activePlate.objects.length === 0}
+                      onMouseEnter={() => setSubmenu(null)}
+                      onClick={() => { ws.arrangeActivePlate(); closeCtx(); }}
+                    >
+                      <span>Arrange All Objects</span><span className="kbd">A</span>
+                    </button>
+                  )}
+                  {cfg.multiPlate && (
+                    <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.addPlate(); closeCtx(); }}>
+                      <span>Add New Plate</span>
+                    </button>
+                  )}
+                  {cfg.multiPlate && (
+                    <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.duplicateActivePlate(); closeCtx(); }}>
+                      <span>Duplicate Plate</span>
+                    </button>
+                  )}
 
                   <div className="menu-sep" />
                 </>
@@ -2348,13 +2369,15 @@ export function Viewport3D({
               >
                 <span>Camera View</span><ChevronRight size={13} />
               </button>
-              <button
-                className="menu-item"
-                onMouseEnter={() => setSubmenu(null)}
-                onClick={() => { ws.setTab(ws.tab === "preview" ? "prepare" : "preview"); closeCtx(); }}
-              >
-                <span>Switch to {ws.tab === "preview" ? "Prepare" : "Preview"}</span><span className="kbd">Tab</span>
-              </button>
+              {(cfg.tabs.includes("prepare") && cfg.tabs.includes("preview")) && (
+                <button
+                  className="menu-item"
+                  onMouseEnter={() => setSubmenu(null)}
+                  onClick={() => { ws.setTab(ws.tab === "preview" ? "prepare" : "preview"); closeCtx(); }}
+                >
+                  <span>Switch to {ws.tab === "preview" ? "Prepare" : "Preview"}</span><span className="kbd">Tab</span>
+                </button>
+              )}
               {ws.tab === "prepare" && (
                 <button className="menu-item" onMouseEnter={() => setSubmenu(null)} onClick={() => { ws.setWireframe((v) => !v); closeCtx(); }}>
                   <span>{ws.wireframe ? "Solid Shading" : "Wireframe Shading"}</span><span className="kbd">W</span>

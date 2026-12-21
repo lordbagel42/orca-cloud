@@ -12,9 +12,9 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import type { WorkspaceAPI } from "../store/useWorkspace";
-import type { PreviewColorScheme } from "@orca-cloud/react/types";
-import { FEATURE_COLORS, formatDuration } from "@orca-cloud/react/lib/gcode";
+import type { WorkspaceAPI } from "../useWorkspace";
+import type { PreviewColorScheme } from "../types";
+import { FEATURE_COLORS, formatDuration } from "../lib/gcode";
 
 const COLOR_SCHEMES: Array<{ id: PreviewColorScheme; label: string }> = [
   { id: "line_type", label: "Line Type" },
@@ -349,9 +349,11 @@ export function PreviewOverlay({ ws }: { ws: WorkspaceAPI }) {
           </button>
         </div>
 
-        <button className="btn btn-primary btn-sm" onClick={ws.exportSlicedGcodeFile}>
-          <Download size={12} /> Download G-code ({(gcode.rawText.length / 1024).toFixed(0)} KiB)
-        </button>
+        {ws.config.exports.gcode && (
+          <button className="btn btn-primary btn-sm" onClick={ws.exportSlicedGcodeFile}>
+            <Download size={12} /> Download G-code ({(gcode.rawText.length / 1024).toFixed(0)} KiB)
+          </button>
+        )}
         </div>
       </aside>
 

@@ -17,8 +17,8 @@ import {
   Type,
   X,
 } from "lucide-react";
-import type { WorkspaceAPI } from "../store/useWorkspace";
-import { getObjectWorldBounds } from "@orca-cloud/react/lib/geometry";
+import type { WorkspaceAPI } from "../useWorkspace";
+import { getObjectWorldBounds } from "../lib/geometry";
 
 export function ToolInspector({ ws }: { ws: WorkspaceAPI }) {
   const [uniformScale, setUniformScale] = useState(true);

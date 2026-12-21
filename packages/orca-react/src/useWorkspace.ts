@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import type {
   OrcaValue,
   PrepareTool,
@@ -7,11 +7,62 @@ import type {
   SettingTabId,
   SubPartType,
   WorkspaceTab,
-} from "@orca-cloud/react/types";
-import type { PrimitiveKind } from "@orca-cloud/react/lib/geometry";
-import { ALL_FEATURE_TYPES } from "@orca-cloud/react/lib/gcode";
-import type { CalibrationId } from "@orca-cloud/react/lib/calibration";
-import { OrcaSession, type OrcaExport } from "@orca-cloud/react/session";
+} from "./types";
+import type { PrimitiveKind } from "./lib/geometry";
+import { ALL_FEATURE_TYPES, formatDuration } from "./lib/gcode";
+import type { CalibrationId } from "./lib/calibration";
+import { OrcaSession, type OrcaExport, type OrcaSessionOptions, type OrcaSessionState } from "./session";
+import type { OrcaExportKind, ResolvedOrcaConfig } from "./config";
+import type { ParsedGcode, SliceJobRecord } from "./types";
+
+/** Camera views the viewport can jump to. */
+export type CameraPresetId = "iso" | "top" | "bottom" | "front" | "back" | "left" | "right" | "fit";
+
+/** A file an export produced, with what kind of file it is. */
+export interface OrcaExportFile extends OrcaExport {
+  kind: OrcaExportKind;
+}
+
+/** What `onSliced` receives after every successful slice. */
+export interface OrcaSliceResult {
+  job: SliceJobRecord;
+  stats: {
+    printTimeSeconds: number;
+    /** As Orca formats it, such as "33m 5s". */
+    printTimeLabel: string;
+    filamentGrams: number;
+    filamentMeters: number;
+    layers: number;
+  };
+  /** The sliced G-code text. */
+  getGcode: () => Promise<string>;
+  /** The sliced plate as Orca's `.gcode.3mf`, downloaded on the first call. */
+  getSliced3mf: () => Promise<Uint8Array>;
+}
+
+/** Host callbacks; the hook always calls the latest ones. */
+export interface WorkspaceCallbacks {
+  onSliced?: (result: OrcaSliceResult) => void;
+  onExport?: (file: OrcaExportFile) => void;
+  onChange?: (state: OrcaSessionState) => void;
+  onError?: (message: string) => void;
+  onTabChange?: (tab: WorkspaceTab) => void;
+}
+
+export interface WorkspaceOptions {
+  config: ResolvedOrcaConfig;
+  /** The instance's root element: keyboard shortcuts, narrow layout and popover positions are relative to it. */
+  rootRef: RefObject<HTMLElement | null>;
+  /** Read once, when the session is created. */
+  session?: Omit<OrcaSessionOptions, "onNotify" | "onSliced">;
+  callbacks?: RefObject<WorkspaceCallbacks>;
+}
+
+// Mounted instances, so that shortcuts typed with focus on the page body only act when there is one.
+const mountedRoots = new Set<HTMLElement>();
+
+/** Below this width the sidebar becomes a drawer, as in the stylesheet's container queries. */
+const NARROW_WIDTH = 960;
 
 export interface ToastNotice {
   id: number;
@@ -23,18 +74,56 @@ function halfHeight(obj: SceneObject): number {
   return Number((obj.geometry.bounds.size[2] / 2).toFixed(2));
 }
 
-export function useWorkspace() {
-  const [tab, setTab] = useState<WorkspaceTab>("prepare");
-  const [sidebarOpen, setSidebarOpen] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 960 : true
-  );
-  useEffect(() => {
-    const onResize = () => {
-      if (window.innerWidth < 960) setSidebarOpen(false);
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+export function useWorkspace({ config, rootRef, session: sessionOptions, callbacks }: WorkspaceOptions) {
+  const configRef = useRef(config);
+  configRef.current = config;
+  const cbs = (): WorkspaceCallbacks => callbacks?.current ?? {};
+
+  const [tab, setTabState] = useState<WorkspaceTab>(() => (config.tabs.includes("prepare") ? "prepare" : config.tabs[0]));
+  const setTab = useCallback((next: WorkspaceTab) => {
+    if (configRef.current.tabs.includes(next)) setTabState(next);
   }, []);
+  useEffect(() => {
+    if (!config.tabs.includes(tab)) setTabState(config.tabs.includes("prepare") ? "prepare" : config.tabs[0]);
+  }, [config.tabs, tab]);
+  useEffect(() => {
+    cbs().onTabChange?.(tab);
+  }, [tab]);
+
+  const rootWidth = useCallback(
+    () => rootRef.current?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : NARROW_WIDTH),
+    [rootRef]
+  );
+  /** The root's box in viewport coordinates; fixed popovers inside the root are positioned relative to it. */
+  const rootRect = useCallback((): { left: number; top: number; width: number; height: number } => {
+    const el = rootRef.current;
+    if (el) {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, width: r.width, height: r.height };
+    }
+    return { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+  }, [rootRef]);
+
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  useLayoutEffect(() => {
+    if (rootWidth() < NARROW_WIDTH) setSidebarOpen(false);
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (rootWidth() < NARROW_WIDTH) setSidebarOpen(false);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [rootRef, rootWidth]);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    mountedRoots.add(el);
+    return () => {
+      mountedRoots.delete(el);
+    };
+  }, [rootRef]);
   const [processScope, setProcessScope] = useState<"global" | "objects">("global");
   const [settingTab, setSettingTab] = useState<SettingTabId>("quality");
   const [advancedMode, setAdvancedMode] = useState(false);
@@ -72,6 +161,7 @@ export function useWorkspace() {
   const toastTimer = useRef<number | null>(null);
 
   const notify = useCallback((message: string, kind: ToastNotice["kind"] = "info") => {
+    if (kind === "error") cbs().onError?.(message);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     setToast({ id: Date.now(), message, kind });
     toastTimer.current = window.setTimeout(() => setToast(null), kind === "error" ? 9000 : 4200);
@@ -81,8 +171,9 @@ export function useWorkspace() {
   const [session] = useState(
     () =>
       new OrcaSession({
+        ...sessionOptions,
         onNotify: notify,
-        onSliced: (parsed) => {
+        onSliced: (parsed, job) => {
           const maxL = Math.max(0, parsed.layers.length - 1);
           setLayerBottom(0);
           setLayerTop(maxL);
@@ -91,6 +182,7 @@ export function useWorkspace() {
           setSectionCutPosition(Number(((parsed.bounds.min[1] + parsed.bounds.max[1]) * 0.5).toFixed(1)));
           setIsPlaying(false);
           setTab("preview");
+          cbs().onSliced?.(sliceResult(session, parsed, job));
         },
       })
   );
@@ -98,7 +190,30 @@ export function useWorkspace() {
     session.start();
     return session.dispose;
   }, [session]);
+  useEffect(() => {
+    session.setLockedProcessSettings(config.lockedSettings);
+  }, [session, config.lockedSettings]);
   const state = useSyncExternalStore(session.subscribe, session.getState);
+  useEffect(() => {
+    cbs().onChange?.(state);
+  }, [state]);
+
+  // Within-instance messages: the file picker, the shortcuts dialog and camera presets.
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const openImportDialog = useCallback(() => {
+    if (configRef.current.import) fileInputRef.current?.click();
+  }, []);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const cameraListeners = useRef(new Set<(preset: CameraPresetId) => void>());
+  const requestCameraPreset = useCallback((preset: CameraPresetId) => {
+    for (const listener of cameraListeners.current) listener(preset);
+  }, []);
+  const onCameraPreset = useCallback((listener: (preset: CameraPresetId) => void) => {
+    cameraListeners.current.add(listener);
+    return () => {
+      cameraListeners.current.delete(listener);
+    };
+  }, []);
   const { plates, activePlateId, selectedObjectId, selectedSubPartId, parsedGcode, sliceStale, slicing } = state;
   const {
     undo,
@@ -172,19 +287,35 @@ export function useWorkspace() {
     [session]
   );
 
-  // Export downloads
-  const exportPlateSTLFile = useCallback(() => saveExport(session.exportPlateSTLFile()), [session]);
-  const exportSelectedObjectSTL = useCallback(() => saveExport(session.exportSelectedObjectSTL()), [session]);
-  const exportProject3MFFile = useCallback(() => saveExport(session.exportProject3MFFile()), [session]);
-  const exportSlicedGcodeFile = useCallback(() => saveExport(session.exportSlicedGcodeFile()), [session]);
-  const exportSliced3MFFile = useCallback(async () => saveExport(await session.exportSliced3MFFile()), [session]);
+  // Exports go to the host's onExport, or else download in the browser. Disabled kinds do nothing.
+  const saveExport = useCallback((kind: OrcaExportKind, file: OrcaExport | null) => {
+    if (!file) return;
+    const onExport = cbs().onExport;
+    if (onExport) onExport({ ...file, kind });
+    else triggerBlobDownload(file.blob, file.fileName);
+  }, []);
+  const exportPlateSTLFile = useCallback(() => {
+    if (configRef.current.exports.stl) saveExport("stl", session.exportPlateSTLFile());
+  }, [session, saveExport]);
+  const exportSelectedObjectSTL = useCallback(() => {
+    if (configRef.current.exports.stl) saveExport("stl", session.exportSelectedObjectSTL());
+  }, [session, saveExport]);
+  const exportProject3MFFile = useCallback(() => {
+    if (configRef.current.exports.project3mf) saveExport("project3mf", session.exportProject3MFFile());
+  }, [session, saveExport]);
+  const exportSlicedGcodeFile = useCallback(() => {
+    if (configRef.current.exports.gcode) saveExport("gcode", session.exportSlicedGcodeFile());
+  }, [session, saveExport]);
+  const exportSliced3MFFile = useCallback(async () => {
+    if (configRef.current.exports.sliced3mf) saveExport("sliced3mf", await session.exportSliced3MFFile());
+  }, [session, saveExport]);
 
   const sliceActivePlate = useCallback(async () => {
-    if (activePlate.objects.some((o) => o.visible) && typeof window !== "undefined" && window.innerWidth < 960) {
+    if (activePlate.objects.some((o) => o.visible) && rootWidth() < NARROW_WIDTH) {
       setSidebarOpen(false);
     }
     await session.sliceActivePlate();
-  }, [session, activePlate]);
+  }, [session, activePlate, rootWidth]);
 
   // Preview playback loop
   useEffect(() => {
@@ -221,13 +352,15 @@ export function useWorkspace() {
     });
   }, []);
 
-  // OrcaSlicer desktop keyboard shortcuts
-  useEffect(() => {
-    const emitCamera = (preset: string) => {
-      window.dispatchEvent(new CustomEvent("orca-camera-preset", { detail: preset }));
-    };
+  // OrcaSlicer desktop keyboard shortcuts. The handler is rebuilt every render and read through a ref.
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  {
+    const emitCamera = requestCameraPreset;
+    const cfg = config;
+    const toolOn = (id: Parameters<typeof cfg.tools.has>[0]) => cfg.tools.has(id);
+    const builtinTab = tab === "prepare" || tab === "preview" || tab === "calibration";
 
-    const onKeyDown = (e: KeyboardEvent) => {
+    keyHandlerRef.current = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const editing =
         target &&
@@ -239,7 +372,7 @@ export function useWorkspace() {
       const k = key.toLowerCase();
 
       // OrcaSlicer desktop Tab: toggle Prepare <-> Preview (auto-slices if unsliced/stale with models loaded)
-      if (key === "Tab" && !mod && !e.altKey && tab !== "device") {
+      if (key === "Tab" && !mod && !e.altKey && builtinTab && cfg.tabs.includes("preview")) {
         e.preventDefault();
         if (tab === "preview") {
           setTab("prepare");
@@ -256,7 +389,7 @@ export function useWorkspace() {
 
       if (key === "?" || (e.shiftKey && key === "/")) {
         e.preventDefault();
-        window.dispatchEvent(new CustomEvent("orca-open-shortcuts"));
+        setShortcutsOpen((v) => !v);
         return;
       }
 
@@ -273,12 +406,12 @@ export function useWorkspace() {
       }
       if (mod && k === "k") {
         e.preventDefault();
-        cloneSelected(1);
+        if (toolOn("clone")) cloneSelected(1);
         return;
       }
       if (mod && k === "i") {
         e.preventDefault();
-        window.dispatchEvent(new CustomEvent("orca-trigger-import"));
+        openImportDialog();
         return;
       }
       if (mod && k === "g") {
@@ -300,7 +433,7 @@ export function useWorkspace() {
       if (mod || e.altKey) return;
 
       // OrcaSlicer desktop camera view number keys (0=Iso, 1=Top, 2=Bottom, 3=Front, 4=Back, 5=Left, 6=Right)
-      if (tab !== "calibration" && tab !== "device") {
+      if (tab === "prepare" || tab === "preview") {
         if (key === "0") { emitCamera("iso"); return; }
         if (key === "1") { emitCamera("top"); return; }
         if (key === "2") { emitCamera("bottom"); return; }
@@ -313,21 +446,21 @@ export function useWorkspace() {
 
       if (tab === "prepare") {
         if (k === "escape") { setTool("select"); setMeasurePoints([]); }
-        else if (k === "m" && selectedObject) setTool((t) => (t === "move" ? "select" : "move"));
-        else if (k === "r" && selectedObject) setTool((t) => (t === "rotate" ? "select" : "rotate"));
-        else if (k === "s" && selectedObject) setTool((t) => (t === "scale" ? "select" : "scale"));
-        else if (k === "f" && selectedObject) setTool((t) => (t === "lay_on_face" ? "select" : "lay_on_face"));
-        else if (k === "c" && selectedObject) setTool((t) => (t === "cut" ? "select" : "cut"));
-        else if (k === "l" && selectedObject) setTool((t) => (t === "paint_support" ? "select" : "paint_support"));
-        else if (k === "p" && selectedObject) setTool((t) => (t === "paint_seam" ? "select" : "paint_seam"));
-        else if (k === "n" && selectedObject) setTool((t) => (t === "paint_color" ? "select" : "paint_color"));
-        else if (k === "v" && selectedObject) setTool((t) => (t === "variable_layer" ? "select" : "variable_layer"));
-        else if (k === "t") setTool((t) => (t === "text_emboss" ? "select" : "text_emboss"));
-        else if (k === "u") { setMeasurePoints([]); setTool((t) => (t === "measure" ? "select" : "measure")); }
-        else if (k === "a") arrangeActivePlate();
-        else if (k === "o" && selectedObject) autoOrientSelectedNative();
+        else if (k === "m" && selectedObject && toolOn("move")) setTool((t) => (t === "move" ? "select" : "move"));
+        else if (k === "r" && selectedObject && toolOn("rotate")) setTool((t) => (t === "rotate" ? "select" : "rotate"));
+        else if (k === "s" && selectedObject && toolOn("scale")) setTool((t) => (t === "scale" ? "select" : "scale"));
+        else if (k === "f" && selectedObject && toolOn("lay_on_face")) setTool((t) => (t === "lay_on_face" ? "select" : "lay_on_face"));
+        else if (k === "c" && selectedObject && toolOn("cut")) setTool((t) => (t === "cut" ? "select" : "cut"));
+        else if (k === "l" && selectedObject && toolOn("paint_support")) setTool((t) => (t === "paint_support" ? "select" : "paint_support"));
+        else if (k === "p" && selectedObject && toolOn("paint_seam")) setTool((t) => (t === "paint_seam" ? "select" : "paint_seam"));
+        else if (k === "n" && selectedObject && toolOn("paint_color")) setTool((t) => (t === "paint_color" ? "select" : "paint_color"));
+        else if (k === "v" && selectedObject && toolOn("variable_layer")) setTool((t) => (t === "variable_layer" ? "select" : "variable_layer"));
+        else if (k === "t" && toolOn("text_emboss")) setTool((t) => (t === "text_emboss" ? "select" : "text_emboss"));
+        else if (k === "u" && toolOn("measure")) { setMeasurePoints([]); setTool((t) => (t === "measure" ? "select" : "measure")); }
+        else if (k === "a" && toolOn("arrange")) arrangeActivePlate();
+        else if (k === "o" && selectedObject && toolOn("orient")) autoOrientSelectedNative();
         else if (k === "w") setWireframe((v) => !v);
-        else if (k === "h") setShowOverhangs((v) => !v);
+        else if (k === "h" && toolOn("overhangs")) setShowOverhangs((v) => !v);
         else if (e.shiftKey && (key === "Delete" || key === "Backspace")) deleteAllObjectsOnPlate();
         else if (key === "Delete" || key === "Backspace") deleteSelected();
       } else if (tab === "preview" && parsedGcode) {
@@ -385,30 +518,38 @@ export function useWorkspace() {
         }
       }
     };
+  }
+
+  /**
+   * Whether a key event is meant for this instance: focus is inside its root, or focus is on the
+   * page body and this is the only instance on the page. Off when `features.shortcuts` is false.
+   */
+  const acceptsShortcut = useCallback(
+    (e: KeyboardEvent) => {
+      const root = rootRef.current;
+      if (!configRef.current.shortcuts || !root) return false;
+      const target = e.target instanceof Node ? e.target : document.activeElement;
+      if (target && target !== document.body && target !== document.documentElement && target !== document) {
+        return root.contains(target);
+      }
+      return mountedRoots.size === 1 && mountedRoots.has(root);
+    },
+    [rootRef]
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (acceptsShortcut(e)) keyHandlerRef.current(e);
+    };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    tab,
-    activePlate,
-    sliceStale,
-    undo,
-    redo,
-    cloneSelected,
-    slicing,
-    sliceActivePlate,
-    arrangeActivePlate,
-    autoOrientSelectedNative,
-    deleteSelected,
-    deleteAllObjectsOnPlate,
-    exportSlicedGcodeFile,
-    selectedObject,
-    parsedGcode,
-    layerBottom,
-    layerTop,
-    isPlaying,
-    moveIndex,
-    toggleFeatureVisibility,
-  ]);
+  }, [acceptsShortcut]);
+
+  /** Runs a shortcut as if typed in this instance, such as from a 3D mouse button. */
+  const runShortcut = useCallback((key: string, mods: { ctrl?: boolean; shift?: boolean } = {}) => {
+    if (!configRef.current.shortcuts) return;
+    keyHandlerRef.current(new KeyboardEvent("keydown", { key, ctrlKey: mods.ctrl, shiftKey: mods.shift }));
+  }, []);
 
   return {
     api: state.api,
@@ -478,13 +619,46 @@ export function useWorkspace() {
     isPlaying, setIsPlaying, playSpeed, setPlaySpeed,
     toast, notify,
     allFeatureTypes: ALL_FEATURE_TYPES,
+    config,
+    session,
+    rootRect,
+    fileInputRef, openImportDialog,
+    shortcutsOpen, setShortcutsOpen,
+    requestCameraPreset, onCameraPreset,
+    acceptsShortcut, runShortcut,
   };
 }
 
 export type WorkspaceAPI = ReturnType<typeof useWorkspace>;
 
-function saveExport(file: OrcaExport | null) {
-  if (file) triggerBlobDownload(file.blob, file.fileName);
+function sliceResult(session: OrcaSession, parsed: ParsedGcode, job: SliceJobRecord): OrcaSliceResult {
+  const summary = job.summary;
+  const native = summary?.statistics;
+  const num = (v: string | undefined) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : undefined);
+  const printTimeSeconds = native?.time ?? parsed.stats.estimatedTimeSeconds;
+  const api = session.getState().api;
+  let sliced3mf: Promise<Uint8Array> | null = null;
+  return {
+    job,
+    stats: {
+      printTimeSeconds,
+      printTimeLabel: summary?.estimated_print_time || (native?.time ? formatDuration(native.time) : parsed.stats.estimatedTimeLabel),
+      filamentGrams: num(summary?.filament_used_grams) ?? native?.weight ?? parsed.stats.filamentGrams,
+      filamentMeters: (num(summary?.filament_used_mm) ?? parsed.stats.filamentLengthMm) / 1000,
+      layers: parsed.layers.length,
+    },
+    getGcode: async () => parsed.rawText,
+    getSliced3mf: () => {
+      sliced3mf ??= api.download3mf(job.id).then(
+        async (blob) => new Uint8Array(await blob.arrayBuffer()),
+        (err) => {
+          sliced3mf = null;
+          throw err;
+        }
+      );
+      return sliced3mf;
+    },
+  };
 }
 
 function triggerBlobDownload(blob: Blob, filename: string) {

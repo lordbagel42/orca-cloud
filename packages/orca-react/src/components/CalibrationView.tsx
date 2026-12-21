@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArrowRight, Gauge } from "lucide-react";
-import type { WorkspaceAPI } from "../store/useWorkspace";
-import { CALIBRATION_SPECS, type CalibrationId } from "@orca-cloud/react/lib/calibration";
+import type { WorkspaceAPI } from "../useWorkspace";
+import { CALIBRATION_SPECS, type CalibrationId } from "../lib/calibration";
 
 export function CalibrationView({ ws }: { ws: WorkspaceAPI }) {
   const [selectedId, setSelectedId] = useState<CalibrationId>("temp_tower");

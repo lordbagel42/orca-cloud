@@ -4,11 +4,15 @@ import zlib from "node:zlib";
 import { createRequire } from "node:module";
 import type { ServerResponse } from "node:http";
 import { Readable } from "node:stream";
-import { defineConfig, type Connect, type Plugin } from "vite";
+import { defaultClientConditions, defineConfig, type Connect, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
 const backendTarget = process.env.ORCA_BACKEND_URL || "http://127.0.0.1:8080";
 const bambuApiTarget = process.env.BAMBU_API_URL || "https://bambuapi.raygen.dev";
+
+// Resolves @orca-cloud/react to its TypeScript source instead of its build, so the app needs no
+// package build first and edits to the library reload like the app's own files.
+const sourceCondition = "orca-cloud-source";
 
 interface BundledAsset {
   raw: Buffer;
@@ -77,6 +81,7 @@ function orcaBundledDevPlugin(): Plugin {
         entryPoints: { app: path.resolve(rootDir, "src/main.tsx") },
         bundle: true,
         format: "esm",
+        conditions: [sourceCondition],
         target: "es2022",
         jsx: "automatic",
         write: false,
@@ -405,6 +410,10 @@ export default defineConfig({
     ...(!process.env.VITEST && process.env.ORCA_UNBUNDLED_DEV !== "1" ? [orcaBundledDevPlugin()] : []),
     react(),
   ],
+  resolve: {
+    conditions: [sourceCondition, ...defaultClientConditions],
+    dedupe: ["react", "react-dom", "three"],
+  },
   server: {
     host: "127.0.0.1",
     port: 5173,

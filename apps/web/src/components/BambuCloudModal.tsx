@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import type { BambuCloudAPI } from "../store/useBambuCloud";
-import type { WorkspaceAPI } from "../store/useWorkspace";
+import type { WorkspaceAPI } from "@orca-cloud/react";
 import { DEFAULT_BAMBU_API_BASE, mapBambuModelToMachineName, type BambuPrinterSummary } from "../lib/bambuApi";
 
 interface Props {

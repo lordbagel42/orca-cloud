@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Search, X } from "lucide-react";
-import type { ProfileRef, ProfileSummary, VendorSummary } from "@orca-cloud/react/types";
-import type { OrcaApi } from "@orca-cloud/react/lib/api";
+import type { ProfileRef, ProfileSummary, VendorSummary } from "../types";
+import type { OrcaApi } from "../lib/api";
 
 interface Props {
   api: OrcaApi;
