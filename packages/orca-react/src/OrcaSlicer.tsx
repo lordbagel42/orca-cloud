@@ -18,7 +18,9 @@ import { ShortcutsModal } from "./components/ShortcutsModal";
 function themeStyle(theme: OrcaTheme | undefined, style: CSSProperties | undefined): CSSProperties | undefined {
   if (!theme) return style;
   const vars: Record<string, string> = {};
-  for (const [name, value] of Object.entries(theme)) vars[name.startsWith("--") ? name : `--${name}`] = value;
+  for (const [name, value] of Object.entries(theme)) {
+    if (value !== undefined) vars[name.startsWith("--") ? name : `--${name}`] = value;
+  }
   return { ...vars, ...style };
 }
 

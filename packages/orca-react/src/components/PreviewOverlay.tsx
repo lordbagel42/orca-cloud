@@ -502,7 +502,7 @@ export function PreviewOverlay({ ws }: { ws: WorkspaceAPI }) {
               ) : (
                 <>
                   {ws.currentJob?.feedback?.native_result?.warnings?.length ? (
-                    <div style={{ padding: 10, borderRadius: 6, background: "var(--warning-tint)", border: "1px solid rgba(245,158,11,0.4)", fontSize: 12 }}>
+                    <div style={{ padding: 10, borderRadius: 6, background: "var(--warning-tint)", border: "1px solid color-mix(in srgb, var(--warning) 40%, transparent)", fontSize: 12 }}>
                       <strong>Native Warnings:</strong>
                       <ul style={{ margin: "6px 0 0 18px", padding: 0 }}>
                         {ws.currentJob.feedback.native_result.warnings.map((w, i) => (

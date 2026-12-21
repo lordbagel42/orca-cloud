@@ -14,8 +14,61 @@ export interface OrcaExtraTab {
   render: (ws: WorkspaceAPI) => ReactNode;
 }
 
-/** Design tokens to override, by name with or without the leading "--", such as `{ accent: "#3b82f6" }`. */
-export type OrcaTheme = Record<string, string>;
+/**
+ * Design tokens to override, by name with or without the leading "--", such as `{ accent: "#3b82f6" }`.
+ * Any CSS color works, including `var(--host-token)` to follow the host page's own tokens.
+ */
+export interface OrcaTheme {
+  /** The page behind the workspace, the top bar and tab strip, and the sidebars and panels. */
+  "bg-stage"?: string;
+  "bg-frame"?: string;
+  "bg-panel"?: string;
+  /** Inputs and cards, then their hover and pressed states. */
+  "bg-surface"?: string;
+  "bg-hover"?: string;
+  "bg-active"?: string;
+  /** Floating toolbars and popovers; derived from bg-panel and bg-frame. */
+  "bg-overlay"?: string;
+  "bg-popover"?: string;
+  "border-subtle"?: string;
+  "border-default"?: string;
+  "border-strong"?: string;
+  "border-overlay"?: string;
+  "text-primary"?: string;
+  "text-secondary"?: string;
+  "text-muted"?: string;
+  /** Primary buttons, the active tab, toggles and focus. The other accent tokens follow it. */
+  accent?: string;
+  "accent-hover"?: string;
+  /** Text and icons on an accent fill. */
+  "accent-fg"?: string;
+  "accent-tint"?: string;
+  "accent-line"?: string;
+  /** Accent-colored text on the panels. */
+  "accent-text"?: string;
+  success?: string;
+  warning?: string;
+  danger?: string;
+  "danger-text"?: string;
+  info?: string;
+  /** The dimmed layer behind dialogs, and the shadows of popovers, panels and dialogs. */
+  scrim?: string;
+  "shadow-sm"?: string;
+  "shadow-md"?: string;
+  "shadow-lg"?: string;
+  /** The 3D view's background gradient, top to bottom. */
+  "viewport-top"?: string;
+  "viewport-middle"?: string;
+  "viewport-bottom"?: string;
+  "radius-sm"?: string;
+  "radius-md"?: string;
+  "radius-lg"?: string;
+  "radius-xl"?: string;
+  /** Font stacks; the defaults use Geist when the page loads it. */
+  "orca-font-sans"?: string;
+  "orca-font-mono"?: string;
+  [token: string]: string | undefined;
+}
 
 export interface OrcaSlicerProps extends WorkspaceCallbacks {
   /** The slicing API, usually the host's own route that adds the API key server-side. */
