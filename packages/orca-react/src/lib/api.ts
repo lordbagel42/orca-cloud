@@ -103,9 +103,11 @@ export function createOrcaApi(options: OrcaApiOptions) {
 
     if (canDedupe) {
       inFlightGets.set(fullUrl, run);
-      run.finally(() => {
-        if (inFlightGets.get(fullUrl) === run) inFlightGets.delete(fullUrl);
-      });
+      run
+        .finally(() => {
+          if (inFlightGets.get(fullUrl) === run) inFlightGets.delete(fullUrl);
+        })
+        .catch(() => {});
     }
     return run;
   }

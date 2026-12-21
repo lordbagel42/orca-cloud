@@ -29,3 +29,14 @@ describe("createOrcaApi", () => {
     expect(b.calls[0].headers["X-App"]).toBe("two");
   });
 });
+
+describe("createOrcaApi errors", () => {
+  it("rejects a failed GET once, without a stray unhandled rejection", async () => {
+    const api = createOrcaApi({
+      baseUrl: "/orca",
+      fetch: (async () => new Response(JSON.stringify({ error: "nope" }), { status: 500 })) as typeof fetch,
+    });
+    await expect(api.getHealth()).rejects.toThrow("nope");
+    await new Promise((r) => setTimeout(r, 0));
+  });
+});
