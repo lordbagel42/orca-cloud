@@ -48,7 +48,7 @@ Vercel rejects request bodies over 4.5 MB before they reach the backend. Clients
 
 ## API keys and host apps (orca.hackclub.dev)
 
-The API-only deployment for Hack Club apps sets `REQUIRE_KEY_EVERYWHERE=1` (every route but `/healthz` needs a key, no `/api` alias), `DIRECT_API=0` (no fixed-preset `POST /v1/jobs?preset=…`) and connects a Vercel Global Config store (`EDGE_CONFIG` or `GLOBAL_CONFIG`) whose item `keys` lists accepted keys by SHA-256 digest. Each key gets its own jobs, configurations and limits; see [apps/server/README.md](apps/server/README.md#access-control). Without these variables the server behaves as before.
+The API-only deployment for Hack Club apps sets `REQUIRE_KEY_EVERYWHERE=1` (every route but `/healthz` and the API reference at `/` and `/openapi.json` needs a key, no `/api` alias), `DIRECT_API=0` (no fixed-preset `POST /v1/jobs?preset=…`) and connects a Vercel Global Config store (`EDGE_CONFIG` or `GLOBAL_CONFIG`) whose item `keys` lists accepted keys by SHA-256 digest. Each key gets its own jobs, configurations and limits; see [apps/server/README.md](apps/server/README.md#access-control). Without these variables the server behaves as before.
 
 Create one key per host app; it is printed once:
 
@@ -141,7 +141,7 @@ Matching an export establishes that Orca loaded a value, **not that it affected 
 
 ## HTTP contract
 
-Health, OpenAPI, preset, profile and setting discovery are public (on deployments with `REQUIRE_KEY_EVERYWHERE=1`, only `/healthz`). All job requests require `Authorization: Bearer <key>`. Treat the key as full access to this single-owner service, including its retained models/results. Never put it in URLs or commit it to source control.
+Health, OpenAPI, preset, profile and setting discovery are public (on deployments with `REQUIRE_KEY_EVERYWHERE=1`, only `/healthz` and the API reference). All job requests require `Authorization: Bearer <key>`. Treat the key as full access to this single-owner service, including its retained models/results. Never put it in URLs or commit it to source control.
 
 Create a job with a **raw STL body**, not JSON or multipart form data:
 

@@ -27,6 +27,7 @@ import {
   MAX_STL_V1,
   PRESET,
   REQUIRE_KEY_EVERYWHERE,
+  API_DOCS_NOTICE,
   ROOT,
   STATIC_DIR,
   TOKEN,
@@ -346,12 +347,14 @@ app.onError((exc, c) => {
 });
 
 // Every POST and DELETE, GET job and configuration routes, and with REQUIRE_KEY_EVERYWHERE every
-// route but /healthz, require the key (open when AUTH_REQUIRED is false).
+// route but /healthz and the API reference (GET / and /openapi.json), require the key (open when
+// AUTH_REQUIRED is false).
 app.use("*", async (c, next) => {
   const rq = c.get("rq");
   const method = c.req.method;
+  const publicDocs = method === "GET" && (rq.path === "/" || rq.path === "/openapi.json");
   const keyed = REQUIRE_KEY_EVERYWHERE
-    ? rq.path !== "/healthz"
+    ? rq.path !== "/healthz" && !publicDocs
     : method === "POST" ||
       method === "DELETE" ||
       (method === "GET" && (rq.path.startsWith("/v1/jobs") || rq.path.startsWith("/v2/configurations")));
@@ -426,11 +429,47 @@ function health(): Response {
 }
 
 app.get("/healthz", () => health());
-app.get("/", (c) => (STATIC_DIR === null ? health() : notFound(c)));
+// The Scalar API reference, pinned, reading this server's /openapi.json and trying requests against it.
+const DOCS_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Orca API</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.89.0"></script>
+    <script>
+      Scalar.createApiReference("#app", {
+        url: "/openapi.json",
+        servers: [{ url: location.origin }],
+        darkMode: true,
+        hideDarkModeToggle: true,
+        hideClientButton: true,
+        showDeveloperTools: "never",
+        agent: { disabled: true },
+      });
+    </script>
+  </body>
+</html>
+`;
 
-/** The OpenAPI document; with REQUIRE_KEY_EVERYWHERE, only /healthz keeps its public `security: []`. */
+// The home page is the API reference, unless STATIC_DIR serves a web app there.
+app.get("/", (c) =>
+  STATIC_DIR === null
+    ? new Response(DOCS_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300" } })
+    : notFound(c)
+);
+
+/** The OpenAPI document, with API_DOCS_NOTICE first; with REQUIRE_KEY_EVERYWHERE, only /healthz keeps its public `security: []`. */
 function openapi(): PyDict {
   const doc = loads(readFileSync(join(ROOT, "openapi.json"), "utf-8"), { ordered: true }) as PyDict;
+  if (API_DOCS_NOTICE) {
+    const info = doc.entries.find(([k]) => k === "info")?.[1] as PyDict;
+    const description = info.entries.find(([k]) => k === "description");
+    if (description) description[1] = `${API_DOCS_NOTICE}\n\n${description[1]}`;
+  }
   if (!REQUIRE_KEY_EVERYWHERE) return doc;
   const paths = doc.entries.find(([k]) => k === "paths")?.[1] as PyDict;
   for (const [path, item] of paths.entries) {

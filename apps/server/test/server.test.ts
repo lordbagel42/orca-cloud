@@ -479,13 +479,13 @@ describe("locked-down server with Global Config keys", () => {
     fake.stop(true);
   });
 
-  test("every route but /healthz needs a key", async () => {
+  test("every route but /healthz and the API reference needs a key", async () => {
     expect((await http(`${server.base}/healthz`)).status).toBe(200);
+    expect((await fetch(`${server.base}/`)).status).toBe(200);
+    expect((await http(`${server.base}/openapi.json`)).status).toBe(200);
     expect((await http(`${server.base}/v2/jobs`, "OPTIONS")).status).toBe(204);
     const qMachine = new URLSearchParams({ vendor: "BBL", machine: "Bambu Lab A1 mini 0.4 nozzle" });
     for (const path of [
-      "/",
-      "/openapi.json",
       "/v1/presets",
       "/v2/profiles?kind=machine",
       "/v2/profiles/vendors",
@@ -617,4 +617,35 @@ describe("locked-down server with Global Config keys", () => {
     store.down = false;
     expect((await presets(keyD)).status).toBe(200);
   }, 60_000);
+});
+
+describe("locked-down server's API reference", () => {
+  const server = new Server();
+  const KEY = "k".repeat(40);
+  const NOTICE = "**Need a key?** DM @Raygen Rupe on Slack.";
+  beforeAll(async () => {
+    await server.start({ AUTH_MODE: "", ORCA_API_KEY: KEY, REQUIRE_KEY_EVERYWHERE: "1", API_DOCS_NOTICE: NOTICE });
+  }, 30_000);
+  afterAll(() => server.stop());
+
+  test("serves the docs page and OpenAPI without a key; data routes still need one", async () => {
+    const home = await fetch(`${server.base}/`);
+    expect(home.status).toBe(200);
+    expect(home.headers.get("content-type")).toContain("text/html");
+    const html = await home.text();
+    expect(html).toContain("@scalar/api-reference");
+    expect(html).toContain('url: "/openapi.json"');
+
+    const doc = await http(`${server.base}/openapi.json`);
+    expect(doc.status).toBe(200);
+    expect(doc.data.info.description.startsWith(`${NOTICE}\n\n`)).toBe(true);
+    expect(doc.data.paths["/v2/settings"].get.security).toBeUndefined();
+
+    // Only GET of those two paths is public.
+    expect((await http(`${server.base}/`, "POST", "{}", "application/json")).status).toBe(401);
+    for (const path of ["/v2/settings", "/v2/profiles/vendors", "/v1/presets", "/index.html"]) {
+      expect([path, (await http(`${server.base}${path}`)).status]).toEqual([path, 401]);
+    }
+    expect((await http(`${server.base}/v2/settings`, "GET", undefined, undefined, { Authorization: `Bearer ${KEY}` })).status).toBe(200);
+  });
 });
