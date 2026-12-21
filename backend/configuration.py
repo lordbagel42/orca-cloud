@@ -9,7 +9,8 @@ import math
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent
+# The catalog, native defaults, presets and assets live with the TypeScript server in apps/server.
+ROOT = Path(__file__).resolve().parent.parent / "apps" / "server"
 
 ALLOWED_BED_TYPES = frozenset({
     "Cool Plate",

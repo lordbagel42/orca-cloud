@@ -36,7 +36,8 @@ from configuration import (
     canonical_sha256,
 )
 
-ROOT = Path(__file__).resolve().parent
+# Presets, assets and openapi.json live with the TypeScript server in apps/server.
+ROOT = Path(__file__).resolve().parent.parent / "apps" / "server"
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 ORCA_BIN = os.environ.get("ORCA_BIN", "/opt/orca/AppRun")
 SOCKET = os.environ.get("HTTP_SOCKET", "/alloc/orca.sock")

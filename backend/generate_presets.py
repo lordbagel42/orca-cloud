@@ -44,7 +44,7 @@ for filename, kind, name in (
     ("filament", "filament", "Generic PLA @BBL A1M"),
 ):
     result = flatten(kind, name)
-    (Path(__file__).parent / "presets" / (filename + ".json")).write_text(
+    (Path(__file__).resolve().parent.parent / "apps" / "server" / "presets" / (filename + ".json")).write_text(
         json.dumps(result, indent=2) + "\n"
     )
     print(f"Generated {filename}: {name} ({len(result)} keys)")

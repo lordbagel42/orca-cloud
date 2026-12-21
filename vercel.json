@@ -10,7 +10,7 @@
       "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
     },
     "backend": {
-      "root": "backend/",
+      "root": "apps/server/",
       "runtime": "container"
     }
   },

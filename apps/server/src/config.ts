@@ -1,0 +1,107 @@
+// Environment, limits and the shared catalog. Every variable and default matches backend/server.py.
+
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
+import { MAX_CONFIG_REQUEST_BYTES, MAX_EXPANDED_CONFIG_BYTES, ProfileCatalog, ROOT } from "./catalog.ts";
+import { lower, strip } from "./py.ts";
+
+export { ROOT };
+
+const env = process.env;
+
+export const DATA = env.DATA_DIR ?? "/data";
+export const ORCA_BIN = env.ORCA_BIN ?? "/opt/orca/AppRun";
+export const SOCKET = env.HTTP_SOCKET ?? "/alloc/orca.sock";
+export const HTTP_BIND = strip(env.HTTP_BIND ?? "");
+export const STATIC_DIR = env.STATIC_DIR ? resolve(env.STATIC_DIR) : null;
+export const CORS_ORIGIN = env.CORS_ORIGIN ?? "*";
+// The browser workspace has no accounts or keys. With OPEN_WEB_API=1 it calls this same API under
+// /api without a bearer key.
+export const OPEN_WEB_API = env.OPEN_WEB_API === "1";
+
+function readKeyFile(path: string, message: string): string {
+  const token = strip(readFileSync(path, "utf-8"));
+  if (token.length < 32) throw new Error(message);
+  return token;
+}
+
+function loadToken(): string | null {
+  const authMode = lower(strip(env.AUTH_MODE ?? ""));
+  if (authMode === "none") return null;
+  const envKey = strip(env.ORCA_API_KEY ?? "");
+  if (envKey) {
+    if (envKey.length < 32) throw new Error("ORCA_API_KEY must be at least 32 characters");
+    return envKey;
+  }
+  const tokenFile = env.TOKEN_FILE;
+  if (tokenFile) return readKeyFile(tokenFile, "API key must be at least 32 characters");
+  const defaultSecret = "/run/secrets/api-key";
+  if (existsSync(defaultSecret) && statSync(defaultSecret).isFile()) {
+    return readKeyFile(defaultSecret, "API key must be at least 32 characters");
+  }
+  if (authMode === "required") throw new Error("AUTH_MODE=required but no ORCA_API_KEY or TOKEN_FILE provided");
+  return null;
+}
+
+export const TOKEN = loadToken();
+// More accepted keys, given only as SHA-256 hex digests so the keys themselves never need to be
+// copied into this host's configuration, such as the key clients used before moving here.
+export const KEY_DIGESTS = (env.ORCA_API_KEY_SHA256 ?? "")
+  .split(",")
+  .map((d) => lower(strip(d)))
+  .filter(Boolean);
+export const AUTH_REQUIRED = TOKEN !== null || KEY_DIGESTS.length > 0;
+
+export const MAX_INPUT = 50 * 1024 * 1024; // 50 MiB (supports rich 3MF & high-poly STL)
+export const MAX_STL_V1 = 20 * 1024 * 1024;
+export const MAX_OUTPUT = 64 * 1024 * 1024;
+export const MAX_PENDING = 5; // one running and four queued/uploading
+export const MAX_RETAINED = 16;
+export const MAX_CONFIG_HANDLES = 64;
+export const TTL = 86400;
+export const UPLOAD_SLOT_SECONDS = 900;
+export const TIMEOUT = 300;
+export const LOG_TAIL_BYTES = 65536;
+export const MESH_CACHE_TTL = 4 * 3600;
+export const MESH_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+export const SWEEP_INTERVAL = 300;
+
+export const API_VERSION = "2.1.0";
+
+export const PRESET = {
+  id: "bambu-a1-mini-0.4-pla",
+  printer: "Bambu Lab A1 mini",
+  nozzle_mm: 0.4,
+  material: "Generic PLA",
+  process: "0.20mm Standard @BBL A1M",
+  bed: "Textured PEI Plate",
+  build_volume_mm: [180, 180, 180],
+  units: "millimeters",
+};
+
+export const LIMITS = {
+  max_upload_bytes: MAX_STL_V1,
+  max_3mf_upload_bytes: MAX_INPUT,
+  max_output_bytes: MAX_OUTPUT,
+  max_running: 1,
+  max_queued: 4,
+  runtime_seconds: TIMEOUT,
+  retention_seconds: TTL,
+  max_retained_jobs: MAX_RETAINED,
+  max_configuration_request_bytes: MAX_CONFIG_REQUEST_BYTES,
+  max_expanded_configuration_bytes: MAX_EXPANDED_CONFIG_BYTES,
+  max_configuration_handles: MAX_CONFIG_HANDLES,
+  configuration_retention_seconds: TTL,
+};
+
+export const CATALOG = new ProfileCatalog(ROOT);
+
+/** time.time(), with sub-millisecond precision. */
+export function now(): number {
+  return (performance.timeOrigin + performance.now()) / 1000;
+}
+
+/** time.monotonic() in seconds. */
+export function monotonic(): number {
+  return performance.now() / 1000;
+}

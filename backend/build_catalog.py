@@ -1,9 +1,9 @@
 """Build offline OrcaSlicer 2.5.0 profile catalog and native settings metadata.
 
 Uses only the Python standard library. Produces:
-- backend/catalog.json.gz: all official vendor manifests and profiles pinned to
+- apps/server/catalog.json.gz: all official vendor manifests and profiles pinned to
   OrcaSlicer v2.5.0 commit 40ecc66f78ed72dc368e0c1ebe40d77f00cc8a19.
-- backend/native_defaults.json: native defaults exported by /opt/orca/AppRun
+- apps/server/native_defaults.json: native defaults exported by /opt/orca/AppRun
   alongside key classifications (native_exportable, official_not_native_exportable,
   metadata_not_toolpath, restricted).
 """
@@ -241,7 +241,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--profiles-dir", type=pathlib.Path, default=None)
     parser.add_argument("--orca-bin", default="/opt/orca/AppRun")
-    parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent)
+    parser.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent.parent / "apps" / "server")
     args = parser.parse_args()
 
     temp_dir = None
