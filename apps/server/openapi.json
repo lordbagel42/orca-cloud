@@ -3,16 +3,17 @@
   "info": {
     "title": "Native OrcaSlicer Job API",
     "version": "2.1.0",
-    "description": "Slice STL and 3MF models in millimeters using native OrcaSlicer 2.5.0 with full official profile catalog (72 vendors, 14,275 profiles), multi-filament support, preserve_xy placement, and native mesh utilities. Never connects to or operates printers."
+    "description": "Slice STL and 3MF models in millimeters using native OrcaSlicer 2.5.0 with full official profile catalog (72 vendors, 14,275 profiles), multi-filament support, preserve_xy placement, and native mesh utilities. Never connects to or operates printers. Send Authorization: Bearer <key>. Routes marked security: [] are public unless the deployment sets REQUIRE_KEY_EVERYWHERE=1; then every route but /healthz needs the key, and the served document drops those markers. Jobs and configurations are visible only to the key that created them."
   },
   "servers": [{ "url": "https://orca.bagelindustries.com" }],
+  "security": [{ "bearerAuth": [] }],
   "paths": {
-    "/healthz": { "get": { "operationId": "health", "summary": "Service health, API version, capabilities and limits", "responses": { "200": { "description": "OK" } } } },
-    "/v1/presets": { "get": { "operationId": "listPresets", "summary": "List legacy fixed preset and limits", "responses": { "200": { "description": "OK" } } } },
-    "/v2/profiles": { "get": { "operationId": "profiles", "summary": "Search pinned official OrcaSlicer 2.5.0 profiles", "responses": { "200": { "description": "OK" } } } },
-    "/v2/profiles/vendors": { "get": { "operationId": "profileVendors", "summary": "List all official profile vendors and counts", "responses": { "200": { "description": "OK" } } } },
-    "/v2/profiles/detail": { "get": { "operationId": "profileDetail", "summary": "Read flattened official profile settings and printer bed geometry", "responses": { "200": { "description": "OK" } } } },
-    "/v2/settings": { "get": { "operationId": "settings", "summary": "List native OrcaSlicer setting classifications and defaults", "responses": { "200": { "description": "OK" } } } },
+    "/healthz": { "get": { "operationId": "health", "security": [], "summary": "Service health, API version, capabilities and limits", "responses": { "200": { "description": "OK" } } } },
+    "/v1/presets": { "get": { "operationId": "listPresets", "security": [], "summary": "List legacy fixed preset and limits", "responses": { "200": { "description": "OK" } } } },
+    "/v2/profiles": { "get": { "operationId": "profiles", "security": [], "summary": "Search pinned official OrcaSlicer 2.5.0 profiles", "responses": { "200": { "description": "OK" } } } },
+    "/v2/profiles/vendors": { "get": { "operationId": "profileVendors", "security": [], "summary": "List all official profile vendors and counts", "responses": { "200": { "description": "OK" } } } },
+    "/v2/profiles/detail": { "get": { "operationId": "profileDetail", "security": [], "summary": "Read flattened official profile settings and printer bed geometry", "responses": { "200": { "description": "OK" } } } },
+    "/v2/settings": { "get": { "operationId": "settings", "security": [], "summary": "List native OrcaSlicer setting classifications and defaults", "responses": { "200": { "description": "OK" } } } },
     "/v2/profiles/resolve": { "post": { "operationId": "resolveConfiguration", "summary": "Flatten and validate a configuration without persisting it", "responses": { "200": { "description": "OK" }, "422": { "description": "Validation failed" } } } },
     "/v2/configurations": { "post": { "operationId": "createConfiguration", "summary": "Persist an immutable content-addressed configuration handle", "responses": { "201": { "description": "Created" }, "422": { "description": "Validation failed" } } } },
     "/v2/configurations/{id}": {
@@ -21,7 +22,7 @@
     },
     "/v1/jobs": {
       "get": { "operationId": "listJobs", "summary": "List retained slicing jobs", "responses": { "200": { "description": "OK" } } },
-      "post": { "operationId": "createSliceJob", "summary": "Queue legacy fixed-preset STL slice", "responses": { "202": { "description": "Queued" } } }
+      "post": { "operationId": "createSliceJob", "summary": "Queue legacy fixed-preset STL slice", "responses": { "202": { "description": "Queued" }, "403": { "description": "Disabled on this deployment (DIRECT_API=0); use /v2/jobs" } } }
     },
     "/v2/jobs": { "post": { "operationId": "createConfiguredJob", "summary": "Queue STL or 3MF slice against a configuration handle", "responses": { "202": { "description": "Queued" } } } },
     "/v2/uploads": { "post": { "operationId": "createUploadSlot", "summary": "Get a one-file Blob upload URL for models over 4.5 MB", "description": "Hosts such as Vercel reject request bodies over 4.5 MB. PUT the file to upload_url with the returned headers, plus x-content-type, within 15 minutes. Then send the model request (POST /v1/jobs, /v2/jobs, /v2/meshes or /v2/mesh/*) with ?upload=<id>, its usual Content-Type, and no body. Returns 404 when the backend has no shared Blob store; send the body instead.", "responses": { "201": { "description": "id, upload_url, method, headers, max_bytes, expires_at" }, "404": { "description": "No shared storage" } } } },
@@ -34,5 +35,10 @@
     "/v2/mesh/repair": { "post": { "operationId": "repairMesh", "summary": "Run native OrcaSlicer --repair on an STL", "responses": { "200": { "description": "Repaired STL" } } } },
     "/v2/mesh/auto-orient": { "post": { "operationId": "autoOrientMesh", "summary": "Run native OrcaSlicer --orient 1 on an STL", "responses": { "200": { "description": "Oriented STL" } } } },
     "/v2/mesh/inspect": { "post": { "operationId": "inspectMesh", "summary": "Run native OrcaSlicer --inspect-mesh for bounding box and lay-on-face hull", "responses": { "200": { "description": "Mesh JSON" } } } }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer", "description": "API key. 401 when missing or not accepted; 503 when the deployment's key store cannot be read." }
+    }
   }
 }

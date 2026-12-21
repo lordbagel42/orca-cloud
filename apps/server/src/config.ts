@@ -18,6 +18,13 @@ export const CORS_ORIGIN = env.CORS_ORIGIN ?? "*";
 // The browser workspace has no accounts or keys. With OPEN_WEB_API=1 it calls this same API under
 // /api without a bearer key.
 export const OPEN_WEB_API = env.OPEN_WEB_API === "1";
+// REQUIRE_KEY_EVERYWHERE=1: every route but GET /healthz needs a key, and the /api alias is off.
+export const REQUIRE_KEY_EVERYWHERE = env.REQUIRE_KEY_EVERYWHERE === "1";
+// DIRECT_API=0 turns off what only direct callers use: the fixed-preset POST /v1/jobs?preset=.
+export const DIRECT_API = env.DIRECT_API !== "0";
+// Vercel Global Config (formerly Edge Config) connection string; its item "keys" lists more
+// accepted keys by SHA-256 digest (src/apikeys.ts, scripts/keys.ts).
+export const GLOBAL_CONFIG = strip(env.GLOBAL_CONFIG || env.EDGE_CONFIG || "");
 
 function readKeyFile(path: string, message: string): string {
   const token = strip(readFileSync(path, "utf-8"));
@@ -50,14 +57,23 @@ export const KEY_DIGESTS = (env.ORCA_API_KEY_SHA256 ?? "")
   .split(",")
   .map((d) => lower(strip(d)))
   .filter(Boolean);
-export const AUTH_REQUIRED = TOKEN !== null || KEY_DIGESTS.length > 0;
+export const AUTH_REQUIRED = TOKEN !== null || KEY_DIGESTS.length > 0 || GLOBAL_CONFIG !== "";
+if (REQUIRE_KEY_EVERYWHERE && !AUTH_REQUIRED) {
+  throw new Error("REQUIRE_KEY_EVERYWHERE=1 needs ORCA_API_KEY, ORCA_API_KEY_SHA256 or EDGE_CONFIG");
+}
 
 export const MAX_INPUT = 50 * 1024 * 1024; // 50 MiB (supports rich 3MF & high-poly STL)
 export const MAX_STL_V1 = 20 * 1024 * 1024;
 export const MAX_OUTPUT = 64 * 1024 * 1024;
-export const MAX_PENDING = 5; // one running and four queued/uploading
+// Per key (env keys, keyless callers and the /api alias share one identity): one running and
+// four queued/uploading jobs on this instance, sixteen retained jobs and 64 configuration handles.
+export const MAX_PENDING = 5;
 export const MAX_RETAINED = 16;
 export const MAX_CONFIG_HANDLES = 64;
+// Safety caps across all keys: pending jobs on this instance, retained jobs and handles overall.
+export const MAX_PENDING_TOTAL = 16;
+export const MAX_RETAINED_TOTAL = 64;
+export const MAX_CONFIG_HANDLES_TOTAL = 256;
 export const TTL = 86400;
 export const UPLOAD_SLOT_SECONDS = 900;
 export const TIMEOUT = 300;

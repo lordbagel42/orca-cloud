@@ -8,7 +8,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import * as blobstore from "./blobstore.ts";
-import { DATA, MAX_PENDING, MESH_CACHE_MAX_BYTES, MESH_CACHE_TTL, SWEEP_INTERVAL, TIMEOUT, TTL, now } from "./config.ts";
+import { DATA, MAX_PENDING_TOTAL, MESH_CACHE_MAX_BYTES, MESH_CACHE_TTL, SWEEP_INTERVAL, TIMEOUT, TTL, now } from "./config.ts";
 import { deepCopy, dumps, loads } from "./py.ts";
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -16,6 +16,27 @@ export type Job = Record<string, Json>;
 export type Config = Record<string, Json>;
 
 export const SHARED = blobstore.ENABLED;
+
+/**
+ * Who a job or configuration belongs to: the SHA-256 digest of a Global Config key, or null for
+ * the shared identity of env keys, keyless callers and the /api alias. Jobs carry it as `owner`
+ * (absent for null). Configurations are content-addressed, so each owner keeps its own copy under
+ * the storage key "<owner>/<id>" (plain "<id>" for null).
+ */
+export type Owner = string | null;
+
+export function configKey(owner: Owner, id: string): string {
+  return owner ? `${owner}/${id}` : id;
+}
+
+export function configOwner(key: string): Owner {
+  const slash = key.indexOf("/");
+  return slash === -1 ? null : key.slice(0, slash);
+}
+
+export function jobOwner(job: Job): Owner {
+  return job.owner ?? null;
+}
 
 mkdirSync(DATA, { recursive: true });
 export const MESHES_DIR = join(DATA, "meshes");
@@ -60,10 +81,11 @@ export async function saveJob(job: Job, publish = true) {
   JOBS.set(job.id, job);
 }
 
-export async function saveConfig(cfg: Config) {
-  if (SHARED) await blobstore.put(`configs/${cfg.id}.json`, dumps(cfg), "application/json");
-  DB.query("INSERT OR REPLACE INTO configurations VALUES (?, ?)").run(cfg.id, dumps(cfg));
-  CONFIGS.set(cfg.id, cfg);
+export async function saveConfig(cfg: Config, owner: Owner) {
+  const key = configKey(owner, cfg.id);
+  if (SHARED) await blobstore.put(`configs/${key}.json`, dumps(cfg), "application/json");
+  DB.query("INSERT OR REPLACE INTO configurations VALUES (?, ?)").run(key, dumps(cfg));
+  CONFIGS.set(key, cfg);
 }
 
 export async function deleteConfig(key: string) {
@@ -86,7 +108,7 @@ export async function findConfig(key: string): Promise<Config | null> {
   return cfg && now() < num(cfg.expires_at) ? cfg : null;
 }
 
-/** Live configuration IDs and their creation times. */
+/** Live configuration storage keys (see configKey) of every owner and their creation times. */
 export async function configHandles(): Promise<Map<string, number>> {
   if (!SHARED) return new Map([...CONFIGS].map(([key, cfg]) => [key, num(cfg.created_at)]));
   const blobs = await blobstore.listBlobs("configs/");
@@ -104,7 +126,7 @@ export async function findJob(key: string): Promise<Job | null> {
   if (
     ["uploading", "queued", "running"].includes(job.status) &&
     !JOBS.has(key) &&
-    now() - num(job.created_at) > MAX_PENDING * (TIMEOUT + 30)
+    now() - num(job.created_at) > MAX_PENDING_TOTAL * (TIMEOUT + 30)
   ) {
     job.status = "failed";
     job.error = "The instance running this job stopped before it completed";

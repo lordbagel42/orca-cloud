@@ -432,3 +432,189 @@ describe("keyed server", () => {
     expect(resolved.data.build_volume_mm).toEqual([180, 180, 180]);
   });
 });
+
+describe("locked-down server with Global Config keys", () => {
+  const server = new Server();
+  const ENV_KEY = "e".repeat(40);
+  const keyA = "orca_" + "a".repeat(43);
+  const keyB = "orca_" + "b".repeat(43);
+  const keyC = "orca_" + "c".repeat(43);
+  const keyD = "orca_" + "d".repeat(43);
+  const sha = (k: string) => createHash("sha256").update(k).digest("hex");
+  const auth = (k: string) => ({ Authorization: `Bearer ${k}` });
+  // A fake Global Config endpoint (GET /<id>/item/<key>), as the SDK reads it off Vercel.
+  const store: { keys: Record<string, { name: string; created_at: string; revoked?: boolean }>; down: boolean } = {
+    keys: {
+      [sha(keyA)]: { name: "app-a", created_at: "2026-12-21T00:00:00Z" },
+      [sha(keyB)]: { name: "app-b", created_at: "2026-12-21T00:00:00Z" },
+      [sha(keyC)]: { name: "app-c", created_at: "2026-12-21T00:00:00Z", revoked: true },
+    },
+    down: false,
+  };
+  let fake: ReturnType<typeof Bun.serve>;
+
+  beforeAll(async () => {
+    fake = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (store.down) return new Response("unavailable", { status: 500 });
+        if (req.headers.get("authorization") !== "Bearer read-token") return new Response("{}", { status: 401 });
+        if (url.pathname === "/ecfg_test/item/keys") return Response.json(store.keys, { headers: { "x-edge-config-digest": "d" } });
+        return new Response("{}", { status: 404, headers: { "x-edge-config-digest": "d" } });
+      },
+    });
+    await server.start({
+      AUTH_MODE: "",
+      ORCA_API_KEY: ENV_KEY,
+      OPEN_WEB_API: "1",
+      REQUIRE_KEY_EVERYWHERE: "1",
+      DIRECT_API: "0",
+      EDGE_CONFIG: `http://127.0.0.1:${fake.port}/ecfg_test?token=read-token`,
+    });
+  }, 30_000);
+  afterAll(async () => {
+    await server.stop();
+    fake.stop(true);
+  });
+
+  test("every route but /healthz needs a key", async () => {
+    expect((await http(`${server.base}/healthz`)).status).toBe(200);
+    expect((await http(`${server.base}/v2/jobs`, "OPTIONS")).status).toBe(204);
+    const qMachine = new URLSearchParams({ vendor: "BBL", machine: "Bambu Lab A1 mini 0.4 nozzle" });
+    for (const path of [
+      "/",
+      "/openapi.json",
+      "/v1/presets",
+      "/v2/profiles?kind=machine",
+      "/v2/profiles/vendors",
+      "/v2/profiles/detail?vendor=BBL&kind=machine&name=Bambu+Lab+A1+mini+0.4+nozzle",
+      `/v2/profiles/compatible?${qMachine}`,
+      "/v2/settings",
+      "/v2/assets/BBL/bbl-3dp-logo.svg",
+      "/nope",
+      "/api/healthz",
+      "/api/v1/jobs",
+      "/api/v2/settings",
+    ]) {
+      const res = await http(`${server.base}${path}`);
+      expect([path, res.status]).toEqual([path, 401]);
+      expect(res.headers.get("www-authenticate")).toBe("Bearer");
+    }
+    // OPEN_WEB_API is ignored: the /api alias is not a keyless way in.
+    const api = await http(`${server.base}/api/v2/profiles/resolve`, "POST", JSON.stringify(A1M_CONFIG), "application/json");
+    expect(api.status).toBe(401);
+
+    for (const key of [ENV_KEY, keyA]) {
+      expect((await http(`${server.base}/v2/settings`, "GET", undefined, undefined, auth(key))).status).toBe(200);
+      expect((await http(`${server.base}/v2/assets/BBL/bbl-3dp-logo.svg`, "GET", undefined, undefined, auth(key))).status).toBe(200);
+    }
+    // A revoked Global Config key and an unknown key are refused.
+    expect((await http(`${server.base}/v1/presets`, "GET", undefined, undefined, auth(keyC))).status).toBe(401);
+    expect((await http(`${server.base}/v1/presets`, "GET", undefined, undefined, auth(keyD))).status).toBe(401);
+
+    const doc = await http(`${server.base}/openapi.json`, "GET", undefined, undefined, auth(keyA));
+    expect(doc.status).toBe(200);
+    expect(doc.data.security).toEqual([{ bearerAuth: [] }]);
+    expect(doc.data.paths["/healthz"].get.security).toEqual([]);
+    expect(doc.data.paths["/v2/settings"].get.security).toBeUndefined();
+  });
+
+  test("DIRECT_API=0 refuses the fixed preset; v2 slices work", async () => {
+    const fixed = await http(`${server.base}/v1/jobs?preset=bambu-a1-mini-0.4-pla`, "POST", makeCubeStl(90, 90), "model/stl", auth(keyA));
+    expect(fixed.status).toBe(403);
+    expect(fixed.data.error).toContain("disabled");
+    expect((await http(`${server.base}/v1/jobs?preset=bambu-a1-mini-0.4-pla`, "POST", makeCubeStl(90, 90), "model/stl")).status).toBe(401);
+
+    const cfg = await http(`${server.base}/v2/configurations`, "POST", JSON.stringify(A1M_CONFIG), "application/json", auth(keyA));
+    expect(cfg.status).toBe(201);
+    const submitted = await http(`${server.base}/v2/jobs?configuration=${cfg.data.id}`, "POST", makeCubeStl(90, 90, 16), "model/stl", auth(keyA));
+    expect(submitted.status).toBe(202);
+    expect(submitted.data).not.toHaveProperty("owner");
+    const job = await waitForJob(server.base, submitted.data.id, auth(keyA));
+    expect(job.status).toBe("succeeded");
+    expect(job).not.toHaveProperty("owner");
+    expect((await http(`${server.base}/v1/jobs/${job.id}/gcode`, "GET", undefined, undefined, auth(keyA))).status).toBe(200);
+    expect((await http(`${server.base}/v1/jobs/${job.id}`, "DELETE", undefined, undefined, auth(keyA))).status).toBe(204);
+  }, 120_000);
+
+  test("keys see and delete only their own jobs and configurations", async () => {
+    const cfg = await http(`${server.base}/v2/configurations`, "POST", JSON.stringify(A1M_CONFIG), "application/json", auth(keyA));
+    expect(cfg.status).toBe(201);
+    const cfgId = cfg.data.id;
+    const submitted = await http(`${server.base}/v2/jobs?configuration=${cfgId}`, "POST", makeCubeStl(90, 90, 16), "model/stl", auth(keyA));
+    expect(submitted.status).toBe(202);
+    const job = await waitForJob(server.base, submitted.data.id, auth(keyA));
+    expect(job.status).toBe("succeeded");
+
+    for (const other of [keyB, ENV_KEY]) {
+      for (const path of [`/v1/jobs/${job.id}`, `/v1/jobs/${job.id}/gcode`, `/v1/jobs/${job.id}/3mf`, `/v2/configurations/${cfgId}`]) {
+        expect((await http(`${server.base}${path}`, "GET", undefined, undefined, auth(other))).status).toBe(404);
+      }
+      expect((await http(`${server.base}/v1/jobs/${job.id}`, "DELETE", undefined, undefined, auth(other))).status).toBe(404);
+      expect((await http(`${server.base}/v2/configurations/${cfgId}`, "DELETE", undefined, undefined, auth(other))).status).toBe(404);
+      const list = await http(`${server.base}/v1/jobs`, "GET", undefined, undefined, auth(other));
+      expect(list.data.jobs.map((j: { id: string }) => j.id)).not.toContain(job.id);
+      // Without its own handle, another key cannot slice with A's configuration.
+      const borrowed = await http(`${server.base}/v2/jobs?configuration=${cfgId}`, "POST", makeCubeStl(90, 90), "model/stl", auth(other));
+      expect(borrowed.status).toBe(404);
+    }
+    // B creating the same content-addressed configuration gets its own handle; deleting it leaves A's.
+    const cfgB = await http(`${server.base}/v2/configurations`, "POST", JSON.stringify(A1M_CONFIG), "application/json", auth(keyB));
+    expect(cfgB.status).toBe(201);
+    expect(cfgB.data.id).toBe(cfgId);
+    expect((await http(`${server.base}/v2/configurations/${cfgId}`, "DELETE", undefined, undefined, auth(keyB))).status).toBe(204);
+    expect((await http(`${server.base}/v2/configurations/${cfgId}`, "GET", undefined, undefined, auth(keyA))).status).toBe(200);
+
+    const listA = await http(`${server.base}/v1/jobs`, "GET", undefined, undefined, auth(keyA));
+    expect(listA.data.jobs.map((j: { id: string }) => j.id)).toContain(job.id);
+    expect((await http(`${server.base}/v1/jobs/${job.id}`, "DELETE", undefined, undefined, auth(keyA))).status).toBe(204);
+    expect((await http(`${server.base}/v2/configurations/${cfgId}`, "DELETE", undefined, undefined, auth(keyA))).status).toBe(204);
+  }, 120_000);
+
+  test("one key filling its queue does not turn others away", async () => {
+    const cfg = await http(`${server.base}/v2/configurations`, "POST", JSON.stringify(A1M_CONFIG), "application/json", auth(keyA));
+    const cfgB = await http(`${server.base}/v2/configurations`, "POST", JSON.stringify(A1M_CONFIG), "application/json", auth(keyB));
+    const submit = (key: string) =>
+      http(`${server.base}/v2/jobs?configuration=${cfg.data.id}`, "POST", makeCubeStl(90, 90, 16), "model/stl", auth(key));
+    const burst = await Promise.all(Array.from({ length: 8 }, () => submit(keyA)));
+    const fromB = await submit(keyB);
+    const statuses = burst.map((r) => r.status);
+    // Five pending jobs per key; one may finish while the burst is still arriving.
+    expect(statuses.filter((s) => s === 202).length).toBeGreaterThanOrEqual(5);
+    expect(statuses.filter((s) => s === 429).length).toBeGreaterThanOrEqual(2);
+    expect(fromB.status).toBe(202);
+
+    for (const [key, res] of [...burst.map((r) => [keyA, r] as const), [keyB, fromB] as const]) {
+      if (res.status !== 202) continue;
+      expect((await waitForJob(server.base, res.data.id, auth(key))).status).toBe("succeeded");
+      expect((await http(`${server.base}/v1/jobs/${res.data.id}`, "DELETE", undefined, undefined, auth(key))).status).toBe(204);
+    }
+    await http(`${server.base}/v2/configurations/${cfg.data.id}`, "DELETE", undefined, undefined, auth(keyA));
+    await http(`${server.base}/v2/configurations/${cfgB.data.id}`, "DELETE", undefined, undefined, auth(keyB));
+  }, 180_000);
+
+  test("Global Config changes apply within the cache window; an unreadable store fails closed", async () => {
+    const presets = (key: string) => http(`${server.base}/v1/presets`, "GET", undefined, undefined, auth(key));
+    expect((await presets(keyB)).status).toBe(200);
+    store.keys = {
+      ...store.keys,
+      [sha(keyB)]: { ...store.keys[sha(keyB)], revoked: true },
+      [sha(keyD)]: { name: "app-d", created_at: "2026-12-21T00:00:00Z" },
+    };
+    await Bun.sleep(10_500);
+    expect((await presets(keyB)).status).toBe(401);
+    expect((await presets(keyD)).status).toBe(200);
+
+    store.down = true;
+    await Bun.sleep(10_500);
+    const down = await presets(keyD);
+    expect(down.status).toBe(503);
+    expect(down.data.error).toBe("API key store is unavailable; retry shortly");
+    // Env keys do not depend on the store.
+    expect((await presets(ENV_KEY)).status).toBe(200);
+    store.down = false;
+    expect((await presets(keyD)).status).toBe(200);
+  }, 60_000);
+});

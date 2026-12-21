@@ -32,7 +32,7 @@ import {
   strip,
   truthy,
 } from "./py.ts";
-import { JOBS, LOCK, SHARED, type Job, cleanWorkspace, expire, isFile, saveJob, sweepShared, uploadOutputs } from "./store.ts";
+import { JOBS, LOCK, SHARED, type Job, type Owner, cleanWorkspace, jobOwner, expire, isFile, saveJob, sweepShared, uploadOutputs } from "./store.ts";
 import { extractEntry, readZip } from "./zip.ts";
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -449,6 +449,8 @@ export async function warmUpOrca() {
   }
 }
 
+let lastOwner: Owner = null;
+
 async function workerLoop(): Promise<never> {
   for (;;) {
     await sweepShared();
@@ -459,8 +461,11 @@ async function workerLoop(): Promise<never> {
         if (!(exc instanceof BlobStoreError)) throw exc;
         console.log(`Shared storage expiry failed: ${exc.message}`);
       }
-      const queued = [...JOBS.values()].find((j) => j.status === "queued");
+      // Take turns between keys, so one key's queue does not hold up another's jobs.
+      const waiting = [...JOBS.values()].filter((j) => j.status === "queued");
+      const queued = waiting.find((j) => jobOwner(j) !== lastOwner) ?? waiting[0];
       if (queued) {
+        lastOwner = jobOwner(queued);
         queued.status = "running";
         queued.started_at = new PyFloat(now());
         try {

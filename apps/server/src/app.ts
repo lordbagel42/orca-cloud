@@ -5,6 +5,7 @@ import { Hono, type Context } from "hono";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, statfsSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
+import * as apikeys from "./apikeys.ts";
 import * as blobstore from "./blobstore.ts";
 import { MAX_CONFIG_REQUEST_BYTES } from "./catalog.ts";
 import {
@@ -13,14 +14,19 @@ import {
   CATALOG,
   CORS_ORIGIN,
   DATA,
+  DIRECT_API,
   KEY_DIGESTS,
   LIMITS,
   MAX_CONFIG_HANDLES,
+  MAX_CONFIG_HANDLES_TOTAL,
   MAX_INPUT,
   MAX_PENDING,
+  MAX_PENDING_TOTAL,
   MAX_RETAINED,
+  MAX_RETAINED_TOTAL,
   MAX_STL_V1,
   PRESET,
+  REQUIRE_KEY_EVERYWHERE,
   ROOT,
   STATIC_DIR,
   TOKEN,
@@ -53,14 +59,18 @@ import {
   MESHES_DIR,
   SHARED,
   type Job,
+  type Owner,
   allJobs,
   configHandles,
+  configKey,
+  configOwner,
   deleteConfig,
   deleteJob,
   expire,
   findConfig,
   findJob,
   isFile,
+  jobOwner,
   openOutput,
   pruneStagedMeshes,
   saveConfig,
@@ -78,6 +88,8 @@ interface Rq {
   web: boolean;
   contentType: string | null;
   uploadId: string | null;
+  /** The authenticated key's identity; null for env keys and keyless callers (store.ts Owner). */
+  owner: Owner;
 }
 
 type Bindings = { path: string; query: string; web: boolean };
@@ -144,7 +156,8 @@ function safeEqual(a: Buffer, b: Buffer): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function authenticated(rq: Rq): Response | null {
+/** The caller's Owner, or the error response when the key is missing or not accepted. */
+async function authenticate(rq: Rq): Promise<Owner | Response> {
   if (!AUTH_REQUIRED || rq.web) return null;
   const supplied = Buffer.from(header(rq, "authorization") ?? "", "latin1");
   const prefix = Buffer.from("Bearer ");
@@ -153,7 +166,19 @@ function authenticated(rq: Rq): Response | null {
   const accepted =
     (TOKEN !== null && safeEqual(supplied, Buffer.from("Bearer " + TOKEN, "utf-8"))) ||
     (bearer && KEY_DIGESTS.some((d) => safeEqual(Buffer.from(digest), Buffer.from(d))));
-  return accepted ? null : reply(401, { error: "Bearer authentication required" });
+  if (accepted) return null;
+  if (bearer && apikeys.ENABLED) {
+    const digests = await apikeys.activeKeyDigests();
+    if (digests === null) return reply(503, { error: "API key store is unavailable; retry shortly" });
+    if (digests.has(digest)) return digest;
+  }
+  return reply(401, { error: "Bearer authentication required" });
+}
+
+/** A job record as callers see it, without its owner. */
+function publicJob(job: Job): Job {
+  const { owner: _owner, ...rest } = job;
+  return rest;
 }
 
 /** Content-Length as server.py read it; throws ValueError("Invalid Content-Length"). */
@@ -302,6 +327,7 @@ app.use("*", async (c, next) => {
     web: c.env.web,
     contentType: c.req.raw.headers.get("content-type"),
     uploadId: null,
+    owner: null,
   };
   c.set("rq", rq);
   if (c.req.method === "OPTIONS") return noContent();
@@ -319,26 +345,28 @@ app.onError((exc, c) => {
   return reply(500, { error: "Internal server error" });
 });
 
-// GET routes after the public ones require the key (open when AUTH_REQUIRED is false).
+// Every POST and DELETE, GET job and configuration routes, and with REQUIRE_KEY_EVERYWHERE every
+// route but /healthz, require the key (open when AUTH_REQUIRED is false).
 app.use("*", async (c, next) => {
   const rq = c.get("rq");
-  if (c.req.method === "GET" && (rq.path.startsWith("/v1/jobs") || rq.path.startsWith("/v2/configurations"))) {
-    const denied = authenticated(rq);
-    if (denied) return denied;
-  }
-  if (c.req.method === "DELETE") {
-    const denied = authenticated(rq);
-    if (denied) return denied;
+  const method = c.req.method;
+  const keyed = REQUIRE_KEY_EVERYWHERE
+    ? rq.path !== "/healthz"
+    : method === "POST" ||
+      method === "DELETE" ||
+      (method === "GET" && (rq.path.startsWith("/v1/jobs") || rq.path.startsWith("/v2/configurations")));
+  if (keyed) {
+    const owner = await authenticate(rq);
+    if (owner instanceof Response) return owner;
+    rq.owner = owner;
   }
   await next();
 });
 
-// POST: authenticate every path, then resolve ?upload=<id> into the request body.
+// POST: resolve ?upload=<id> into the request body.
 app.use("*", async (c, next) => {
   if (c.req.method !== "POST") return next();
   const rq = c.get("rq");
-  const denied = authenticated(rq);
-  if (denied) return denied;
   const uploadIds = rq.query.get("upload");
   rq.query.delete("upload");
   if (uploadIds === undefined) return next();
@@ -400,7 +428,22 @@ function health(): Response {
 app.get("/healthz", () => health());
 app.get("/", (c) => (STATIC_DIR === null ? health() : notFound(c)));
 
-app.get("/openapi.json", () => reply(200, loads(readFileSync(join(ROOT, "openapi.json"), "utf-8"), { ordered: true }) as PyDict));
+/** The OpenAPI document; with REQUIRE_KEY_EVERYWHERE, only /healthz keeps its public `security: []`. */
+function openapi(): PyDict {
+  const doc = loads(readFileSync(join(ROOT, "openapi.json"), "utf-8"), { ordered: true }) as PyDict;
+  if (!REQUIRE_KEY_EVERYWHERE) return doc;
+  const paths = doc.entries.find(([k]) => k === "paths")?.[1] as PyDict;
+  for (const [path, item] of paths.entries) {
+    if (path === "/healthz") continue;
+    for (const [, operation] of (item as PyDict).entries) {
+      const op = operation as PyDict;
+      op.entries.splice(0, op.entries.length, ...op.entries.filter(([k]) => k !== "security"));
+    }
+  }
+  return doc;
+}
+
+app.get("/openapi.json", () => reply(200, openapi()));
 
 app.get("/v1/presets", () => reply(200, { presets: [PRESET], limits: LIMITS }));
 
@@ -473,14 +516,15 @@ app.get("/v2/settings", () => {
 
 app.get("/v2/configurations/:id{[a-f0-9]{64}}", async (c) => {
   await LOCK.run(expire);
-  const cfg = await findConfig(c.req.param("id"));
+  const cfg = await findConfig(configKey(c.get("rq").owner, c.req.param("id")));
   if (!cfg) return reply(404, { error: "Configuration not found or expired" });
   return reply(200, cfg);
 });
 
-app.get("/v1/jobs", async () => {
+app.get("/v1/jobs", async (c) => {
+  const owner = c.get("rq").owner;
   await LOCK.run(expire);
-  const items = (await allJobs()).sort((a, b) => Number(b.created_at ?? 0) - Number(a.created_at ?? 0));
+  const items = (await allJobs()).filter((j) => jobOwner(j) === owner).sort((a, b) => Number(b.created_at ?? 0) - Number(a.created_at ?? 0));
   const brief = items.map((j) => ({
     id: j.id,
     status: j.status,
@@ -498,8 +542,8 @@ async function jobOutput(c: Context<Env>, sub: string | null): Promise<Response>
   const rq = c.get("rq");
   await LOCK.run(expire);
   const job = await findJob(c.req.param("id")!);
-  if (!job) return reply(404, { error: "Job not found or expired" });
-  if (!sub) return reply(200, job);
+  if (!job || jobOwner(job) !== rq.owner) return reply(404, { error: "Job not found or expired" });
+  if (!sub) return reply(200, publicJob(job));
   if (job.status !== "succeeded") return reply(409, { error: "Job has not succeeded", status: job.status });
 
   let output;
@@ -531,7 +575,7 @@ app.get("/v1/jobs/:id{[a-f0-9]{32}}/:sub{gcode|3mf}", (c) => jobOutput(c, c.req.
 // ---- DELETE
 
 app.delete("/v2/configurations/:id{[a-f0-9]{64}}", async (c) => {
-  const id = c.req.param("id");
+  const id = configKey(c.get("rq").owner, c.req.param("id"));
   await LOCK.run(expire);
   if (!(await findConfig(id))) return reply(404, { error: "Configuration not found or expired" });
   await LOCK.run(() => deleteConfig(id));
@@ -541,7 +585,7 @@ app.delete("/v2/configurations/:id{[a-f0-9]{64}}", async (c) => {
 app.delete("/v1/jobs/:id{[a-f0-9]{32}}", async (c) => {
   await LOCK.run(expire);
   const job = await findJob(c.req.param("id"));
-  if (!job) return reply(404, { error: "Job not found or expired" });
+  if (!job || jobOwner(job) !== c.get("rq").owner) return reply(404, { error: "Job not found or expired" });
   if (job.status !== "succeeded" && job.status !== "failed") {
     return reply(409, { error: "Only terminal jobs can be deleted", status: job.status });
   }
@@ -588,24 +632,25 @@ async function configurationPost(rq: Rq, persist: boolean): Promise<Response> {
   if (!persist) return reply(200, resolved);
 
   await LOCK.run(expire);
-  const existing = await findConfig(resolved.id);
+  const existing = await findConfig(configKey(rq.owner, resolved.id));
   if (existing) return reply(201, existing);
   let handles = await configHandles();
   return LOCK.run(async () => {
     if (!SHARED) handles = await configHandles();
-    if (handles.size >= MAX_CONFIG_HANDLES) {
-      // Evict the oldest configuration handle when no key is configured, else 429.
-      if (!AUTH_REQUIRED) {
-        let oldest: string | null = null;
-        for (const [key, created] of handles) if (oldest === null || created < handles.get(oldest)!) oldest = key;
-        await deleteConfig(oldest!);
+    const own = [...handles].filter(([key]) => configOwner(key) === rq.owner);
+    if (own.length >= MAX_CONFIG_HANDLES || handles.size >= MAX_CONFIG_HANDLES_TOTAL) {
+      // Evict the caller's oldest configuration handle when no key is configured, else 429.
+      if (!AUTH_REQUIRED && own.length) {
+        let oldest = own[0];
+        for (const entry of own) if (entry[1] < oldest[1]) oldest = entry;
+        await deleteConfig(oldest[0]);
       } else {
         return reply(429, { error: "Configuration handle capacity reached" });
       }
     }
     const t = now();
     const record = { ...resolved, created_at: new PyFloat(t), expires_at: new PyFloat(t + TTL) };
-    await saveConfig(record);
+    await saveConfig(record, rq.owner);
     return reply(201, record);
   });
 }
@@ -717,7 +762,7 @@ async function jobPost(rq: Rq, version: 1 | 2): Promise<Response> {
     }
     configId = cfgIds[0];
     await LOCK.run(expire);
-    configSnapshot = await findConfig(configId);
+    configSnapshot = await findConfig(configKey(rq.owner, configId));
     if (!configSnapshot) return reply(404, { error: "Configuration not found or expired" });
     buildVolume = configSnapshot.build_volume_mm;
     preserveXy = configSnapshot.placement === "preserve_xy";
@@ -804,14 +849,18 @@ async function jobPost(rq: Rq, version: 1 | 2): Promise<Response> {
   let retained = await allJobs();
   const admitted = await LOCK.run(async (): Promise<Response | { job: Job; key: string; directory: string }> => {
     await expire();
-    const pending = [...JOBS.values()].filter((j) => ["queued", "running", "uploading"].includes(j.status)).length;
-    if (pending >= MAX_PENDING) return reply(429, { error: "Queue capacity reached; retry shortly" });
+    // Per-key limits, then the caps across all keys.
+    const pending = [...JOBS.values()].filter((j) => ["queued", "running", "uploading"].includes(j.status));
+    if (pending.filter((j) => jobOwner(j) === rq.owner).length >= MAX_PENDING || pending.length >= MAX_PENDING_TOTAL) {
+      return reply(429, { error: "Queue capacity reached; retry shortly" });
+    }
     if (!SHARED) retained = [...JOBS.values()];
-    if (retained.length >= MAX_RETAINED) {
+    const own = retained.filter((j) => jobOwner(j) === rq.owner);
+    if (own.length >= MAX_RETAINED || retained.length >= MAX_RETAINED_TOTAL) {
       // Keyless callers (no-auth mode or the browser's /api) auto-evict the oldest terminal job so
       // users never hit dead capacity. With a key configured, browser requests only evict browser
       // jobs, never an API client's results.
-      const terminalJobs = retained.filter(
+      const terminalJobs = own.filter(
         (j) => (j.status === "succeeded" || j.status === "failed") && (!AUTH_REQUIRED || truthy(j.web)),
       );
       if ((!AUTH_REQUIRED || rq.web) && terminalJobs.length) {
@@ -835,6 +884,7 @@ async function jobPost(rq: Rq, version: 1 | 2): Promise<Response> {
       configuration: configSnapshot,
       input_format: is3mf ? "3mf" : "stl",
       web: rq.web,
+      ...(rq.owner ? { owner: rq.owner } : {}),
       created_at: new PyFloat(t),
       expires_at: new PyFloat(t + TTL),
       status_url: `/v1/jobs/${key}`,
@@ -889,10 +939,15 @@ async function jobPost(rq: Rq, version: 1 | 2): Promise<Response> {
     await LOCK.run(() => deleteJob(key));
     return reply(422, { error: exc instanceof ValueError ? excStr(exc) : "Upload failed or exceeded deadline" });
   }
-  return reply(202, job);
+  return reply(202, publicJob(job));
 }
 
-app.post("/v1/jobs", (c) => jobPost(c.get("rq"), 1));
+app.post("/v1/jobs", (c) => {
+  if (!DIRECT_API) {
+    return reply(403, { error: "Fixed-preset uploads are disabled on this deployment; use /v2/configurations and /v2/jobs" });
+  }
+  return jobPost(c.get("rq"), 1);
+});
 app.post("/v2/jobs", (c) => jobPost(c.get("rq"), 2));
 
 // ---- Fallbacks
@@ -937,7 +992,7 @@ export async function handle(req: Request, openWebApi: boolean): Promise<Respons
   let target = pathStart === -1 ? "/" : url.slice(pathStart);
   if (!target.startsWith("/") || target.startsWith("//")) return reply(400, { error: "Use an origin-relative request path" });
   let web = false;
-  if (openWebApi && target.startsWith(OPEN_WEB_API_PREFIX)) {
+  if (openWebApi && !REQUIRE_KEY_EVERYWHERE && target.startsWith(OPEN_WEB_API_PREFIX)) {
     target = target.slice("/api".length);
     web = true;
   }
