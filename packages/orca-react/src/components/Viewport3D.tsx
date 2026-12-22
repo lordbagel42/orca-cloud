@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
-import { ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Mouse } from "lucide-react";
 import type { CameraPresetId, WorkspaceAPI } from "../useWorkspace";
 import { useOrcaSlicerProps } from "../context";
-import type { BedType, GcodeFeatureType, ParsedGcode, SceneObject, SubPartType } from "../types";
+import type { BedType, BoundingBox, GcodeFeatureType, ParsedGcode, SceneObject, SubPartType } from "../types";
 import {
   computeLayOnFaceRotation,
   getObjectWorldBounds,
@@ -37,6 +37,7 @@ import {
   type SpaceMouseParams,
   type SpaceMouseStatus,
 } from "../lib/spacemouse";
+import { loadNavigationPreset, NAVIGATION_PRESETS, orbitMouseButtons, saveNavigationPreset, type NavigationPreset } from "../lib/navigation";
 import { canConnectWithoutPrompt, NavlibClient, type NavlibCommand, type NavlibState } from "../lib/navlib";
 
 /** Orca commands offered to the 3Dconnexion driver, so users can put them on device buttons. Each runs its shortcut. */
@@ -336,6 +337,24 @@ function createStudioBackdropTexture(el: HTMLElement): THREE.CanvasTexture {
   return tex;
 }
 
+const SELECTED_COLOR = "#38bdf8";
+const OUTSIDE_COLOR = "#ef4444";
+
+function isOutsideVolume(b: BoundingBox, bw: number, bd: number, bh: number, [dx, dy]: [number, number] = [0, 0]): boolean {
+  return b.min[0] + dx < -0.5 || b.max[0] + dx > bw + 0.5 || b.min[1] + dy < -0.5 || b.max[1] + dy > bd + 0.5 || b.max[2] > bh + 0.5;
+}
+
+// How long a model takes to glide to its new place after an arrange, an undo or a typed position.
+const GLIDE_MS = 320;
+
+interface Glide {
+  start: number;
+  fromPosition: THREE.Vector3;
+  fromQuaternion: THREE.Quaternion;
+  toPosition: THREE.Vector3;
+  toQuaternion: THREE.Quaternion;
+}
+
 export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const ctxMenuRef = useRef<HTMLDivElement>(null);
@@ -359,6 +378,9 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
   const [smPopoverOpen, setSmPopoverOpen] = useState(false);
   const [renderCfg, setRenderCfg] = useState<OrcaViewportRenderConfig>(() => loadViewportRenderConfig());
   const [renderPopOpen, setRenderPopOpen] = useState(false);
+  const [navigation, setNavigation] = useState<NavigationPreset>(loadNavigationPreset);
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
   const smInputRef = useRef<SpaceMouseInput | null>(null);
   const navlibRef = useRef<NavlibClient | null>(null);
   const smParamsRef = useRef<SpaceMouseParams>(smParams);
@@ -388,6 +410,9 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
   const vgRendererRef = useRef<{ gcode: ParsedGcode; renderer: VGCodeRenderer } | null>(null);
   const hotendGeomRef = useRef<THREE.BufferGeometry | null>(null);
   const objectMeshMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
+  const glidesRef = useRef<Map<string, Glide>>(new Map());
+  // Puts a model being dragged back under the pointer after the scene is rebuilt.
+  const showModelDragRef = useRef<() => void>(() => {});
 
   // Keep latest ws ref for DOM event handlers
   const wsRef = useRef(ws);
@@ -451,6 +476,22 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
     controls.minDistance = 20;
     controls.update();
     controlsRef.current = controls;
+    // Set before OrbitControls sees the press, which is why this listens on the way down.
+    const onNavigationPress = (e: PointerEvent) => {
+      if (e.target !== renderer.domElement) return;
+      controls.mouseButtons = orbitMouseButtons(navigationRef.current, e);
+      // At the wheel's speed, a drag across the whole view would hardly zoom.
+      controls.zoomSpeed = controls.mouseButtons.LEFT === THREE.MOUSE.DOLLY ? 8 : 1;
+    };
+    controls.addEventListener("end", () => {
+      controls.zoomSpeed = 1;
+    });
+    host.addEventListener("pointerdown", onNavigationPress, true);
+    // A middle press would start the browser's own scrolling.
+    const onMiddlePress = (e: MouseEvent) => {
+      if (e.button === 1) e.preventDefault();
+    };
+    renderer.domElement.addEventListener("mousedown", onMiddlePress);
 
     const transform = new TransformControls(camera, renderer.domElement);
     transform.setSize(0.8);
@@ -628,6 +669,121 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
       setCtxMenu({ x: clientX, y: clientY, objectId: null });
     };
 
+    // Dragging a model across the plate with the plain left button, or a finger once it is selected.
+    let modelDrag: {
+      objectId: string;
+      pointerId: number;
+      plane: THREE.Plane;
+      grabbed: THREE.Vector3;
+      home: SceneObject["position"];
+      bounds: BoundingBox;
+      offset: [number, number];
+      moving: boolean;
+    } | null = null;
+
+    const beginModelDrag = (e: PointerEvent) => {
+      const curWs = wsRef.current;
+      if (e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey || transform.dragging) return;
+      if (!["select", "move", "rotate", "scale"].includes(curWs.tool)) return;
+      const hit = getHit(e)[0];
+      const obj = curWs.activePlate.objects.find((o) => o.id === hit?.object.userData?.objectId);
+      if (!hit || !obj || (e.pointerType === "touch" && obj.id !== curWs.selectedObjectId)) return;
+      modelDrag = {
+        objectId: obj.id,
+        pointerId: e.pointerId,
+        plane: new THREE.Plane(new THREE.Vector3(0, 0, 1), -hit.point.z),
+        grabbed: hit.point.clone(),
+        home: obj.position,
+        bounds: getObjectWorldBounds(obj),
+        offset: [0, 0],
+        moving: false,
+      };
+      freeReleasePending = false;
+      controls.enabled = false;
+    };
+
+    const showModelDrag = () => {
+      if (!modelDrag) return;
+      const { objectId, home, bounds, offset } = modelDrag;
+      glidesRef.current.delete(objectId);
+      objectMeshMapRef.current.get(objectId)?.position.set(home[0] + offset[0], home[1] + offset[1], home[2]);
+      const [bw, bd, bh] = wsRef.current.buildVolume;
+      for (const part of overlayGroup.children) {
+        if (part.userData.objectId !== objectId) continue;
+        const at = part.userData.home as THREE.Vector3;
+        part.position.set(at.x + offset[0], at.y + offset[1], at.z);
+        part.visible = true;
+        if (part.userData.outline) {
+          const outside = isOutsideVolume(bounds, bw, bd, bh, offset);
+          ((part as THREE.LineSegments).material as THREE.LineBasicMaterial).color.set(outside ? OUTSIDE_COLOR : SELECTED_COLOR);
+        }
+      }
+    };
+
+    showModelDragRef.current = showModelDrag;
+
+    const moveModelDrag = (e: PointerEvent) => {
+      if (!modelDrag || e.pointerId !== modelDrag.pointerId) return;
+      if (!modelDrag.moving) {
+        if (Math.hypot(e.clientX - downXY.x, e.clientY - downXY.y) <= (e.pointerType === "touch" ? 8 : 4)) return;
+        modelDrag.moving = true;
+        clearLongPress();
+        const curWs = wsRef.current;
+        if (curWs.selectedObjectId !== modelDrag.objectId) {
+          curWs.setSelectedObjectId(modelDrag.objectId);
+          curWs.setSelectedSubPartId(null);
+        }
+      }
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      raycaster.setFromCamera(pointer, camera);
+      const at = raycaster.ray.intersectPlane(modelDrag.plane, new THREE.Vector3());
+      if (!at) return;
+      // Near the horizon a small move covers a huge distance, so the model stays within half a plate of the edge.
+      const [bw, bd] = wsRef.current.buildVolume;
+      const { bounds, grabbed } = modelDrag;
+      modelDrag.offset = [
+        THREE.MathUtils.clamp(at.x - grabbed.x, -bw / 2 - bounds.center[0], bw * 1.5 - bounds.center[0]),
+        THREE.MathUtils.clamp(at.y - grabbed.y, -bd / 2 - bounds.center[1], bd * 1.5 - bounds.center[1]),
+      ];
+      showModelDrag();
+    };
+
+    /** Lets go of the model and says whether it was moved. */
+    const endModelDrag = (keep: boolean): boolean => {
+      if (!modelDrag) return false;
+      const { objectId, home, offset, moving } = modelDrag;
+      if (!keep) {
+        modelDrag.offset = [0, 0];
+        showModelDrag();
+      }
+      modelDrag = null;
+      controls.enabled = true;
+      if (keep && moving) {
+        wsRef.current.updateObject(objectId, {
+          position: [Number((home[0] + offset[0]).toFixed(2)), Number((home[1] + offset[1]).toFixed(2)), home[2]],
+        });
+      }
+      return moving;
+    };
+
+    // The cursor says a model can be dragged. Checked at most every 50 ms, since it tests every triangle under it.
+    let hoverCheckedAt = 0;
+    const onHover = (e: PointerEvent) => {
+      if (e.pointerType === "touch") return;
+      const style = renderer.domElement.style;
+      if (modelDrag) {
+        style.cursor = "grabbing";
+        return;
+      }
+      if (e.buttons || performance.now() - hoverCheckedAt < 50) return;
+      hoverCheckedAt = performance.now();
+      const curWs = wsRef.current;
+      const draggable = curWs.tab === "prepare" && ["select", "move", "rotate", "scale"].includes(curWs.tool) && getHit(e).length > 0;
+      style.cursor = draggable ? "grab" : "";
+    };
+    renderer.domElement.addEventListener("pointermove", onHover);
+
     const onWheel = () => {
       if (freeReleasePending) releaseFreeCamera();
       lastWheelAt = Date.now();
@@ -647,6 +803,11 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
           hadMultiTouch = true;
           lastMultiTouchAt = Date.now();
           clearLongPress();
+          if (modelDrag) {
+            endModelDrag(false);
+            // OrbitControls missed the second finger, so the view waits for the next touch.
+            controls.enabled = false;
+          }
           return;
         }
         if (activeTouchPointers.size === 1) {
@@ -657,6 +818,7 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
             longPressTimer = null;
             if (activeTouchPointers.size !== 1 || hadMultiTouch || isPaintingRef.current || transform.dragging) return;
             longPressTriggered = true;
+            endModelDrag(false);
             if (typeof navigator !== "undefined" && "vibrate" in navigator) {
               try {
                 navigator.vibrate(14);
@@ -696,6 +858,7 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
           paintAtHit(hits[0]);
         }
       }
+      beginModelDrag(e);
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -711,6 +874,7 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
       if (longPressTimer !== null && Math.hypot(e.clientX - downXY.x, e.clientY - downXY.y) > 8) {
         clearLongPress();
       }
+      moveModelDrag(e);
       if (!isPaintingRef.current) return;
       const hits = getHit(e);
       if (hits.length > 0) paintAtHit(hits[0]);
@@ -720,9 +884,11 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
       if (e.pointerType === "touch") {
         activeTouchPointers.delete(e.pointerId);
         if (activeTouchPointers.size === 0) {
+          if (hadMultiTouch) controls.enabled = true;
           hadMultiTouch = false;
         }
       }
+      if (modelDrag?.pointerId === e.pointerId) endModelDrag(false);
       rightPressActive = false;
       ctrlLeftPressActive = false;
       clearLongPress();
@@ -734,11 +900,18 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
       if (e.pointerType === "touch") {
         activeTouchPointers.delete(e.pointerId);
         if (activeTouchPointers.size === 0) {
-          if (hadMultiTouch) lastMultiTouchAt = Date.now();
+          if (hadMultiTouch) {
+            lastMultiTouchAt = Date.now();
+            controls.enabled = true;
+          }
           hadMultiTouch = false;
         }
       }
       clearLongPress();
+      if (modelDrag?.pointerId === e.pointerId && e.button === 0) {
+        renderer.domElement.style.cursor = "grab";
+        if (endModelDrag(true)) return;
+      }
 
       // Open right-click menu only on a clean release without dragging (handles macOS & Windows/Linux identically)
       if (e.button === 2 && rightPressActive) {
@@ -1125,6 +1298,17 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
           freeCameraRef.current = true;
         }
       }
+      for (const [objectId, glide] of glidesRef.current) {
+        const mesh = objectMeshMapRef.current.get(objectId);
+        const t = Math.min(1, (now - glide.start) / GLIDE_MS);
+        const eased = 1 - (1 - t) ** 3;
+        mesh?.position.lerpVectors(glide.fromPosition, glide.toPosition, eased);
+        mesh?.quaternion.slerpQuaternions(glide.fromQuaternion, glide.toQuaternion, eased);
+        if (t === 1) {
+          glidesRef.current.delete(objectId);
+          for (const part of overlayGroup.children) if (part.userData.objectId === objectId) part.visible = true;
+        }
+      }
       // OrbitControls re-levels the camera; skip it while the 3D mouse holds a free (possibly rolled) view.
       if (!freeCameraRef.current) controls.update();
       camera.updateMatrixWorld();
@@ -1156,6 +1340,7 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
       window.removeEventListener("focus", onWindowFocus);
       window.removeEventListener("blur", onWindowBlur);
       renderer.domElement.removeEventListener("pointermove", onCanvasPointerMove);
+      renderer.domElement.removeEventListener("pointermove", onHover);
       postPipeline.dispose();
       postPipelineRef.current = null;
       ro.disconnect();
@@ -1163,6 +1348,8 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
         vgRendererRef.current.renderer.dispose();
         vgRendererRef.current = null;
       }
+      host.removeEventListener("pointerdown", onNavigationPress, true);
+      renderer.domElement.removeEventListener("mousedown", onMiddlePress);
       renderer.domElement.removeEventListener("wheel", onWheel);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
@@ -1359,7 +1546,13 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
     if (!group || !overlay || !transform) return;
 
     transform.detach();
+    // Where each model is on screen now, which is where it glides from.
+    const shown = new Map(
+      [...objectMeshMapRef.current].map(([id, mesh]) => [id, { position: mesh.position.clone(), quaternion: mesh.quaternion.clone() }])
+    );
     objectMeshMapRef.current.clear();
+    glidesRef.current.clear();
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
     const clearGroup = (g: THREE.Group) => {
       while (g.children.length) {
@@ -1417,21 +1610,36 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
       group.add(mesh);
       objectMeshMapRef.current.set(obj.id, mesh);
 
+      const from = shown.get(obj.id);
+      const glides =
+        ws.tab === "prepare" && !reduceMotion && from !== undefined &&
+        (from.position.distanceTo(mesh.position) > 0.05 || from.quaternion.angleTo(mesh.quaternion) > 0.002);
+      if (glides) {
+        glidesRef.current.set(obj.id, {
+          start: performance.now(),
+          fromPosition: from.position,
+          fromQuaternion: from.quaternion,
+          toPosition: mesh.position.clone(),
+          toQuaternion: mesh.quaternion.clone(),
+        });
+        mesh.position.copy(from.position);
+        mesh.quaternion.copy(from.quaternion);
+      }
+
       // Selection or out-of-bounds bounding box
       if (ws.tab === "prepare") {
         const wb = getObjectWorldBounds(obj);
-        const oob =
-          wb.min[0] < -0.5 || wb.max[0] > bw + 0.5 ||
-          wb.min[1] < -0.5 || wb.max[1] > bd + 0.5 ||
-          wb.max[2] > bh + 0.5;
+        const oob = isOutsideVolume(wb, bw, bd, bh);
         if (isSelected || oob) {
           const box = new THREE.BoxGeometry(wb.size[0] + 0.6, wb.size[1] + 0.6, wb.size[2] + 0.6);
           const edges = new THREE.LineSegments(
             new THREE.EdgesGeometry(box),
-            new THREE.LineBasicMaterial({ color: oob ? "#ef4444" : "#38bdf8" })
+            new THREE.LineBasicMaterial({ color: oob ? OUTSIDE_COLOR : SELECTED_COLOR })
           );
           box.dispose();
           edges.position.set(wb.center[0], wb.center[1], wb.center[2]);
+          edges.userData = { objectId: obj.id, home: edges.position.clone(), outline: true };
+          edges.visible = !glides;
           overlay.add(edges);
         }
 
@@ -1459,10 +1667,14 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
             obj.position[2] + sp.position[2]
           );
           spMesh.scale.set(sp.scale[0], sp.scale[1], sp.scale[2]);
+          spMesh.userData = { objectId: obj.id, home: spMesh.position.clone() };
+          spMesh.visible = !glides;
           overlay.add(spMesh);
         }
       }
     }
+
+    showModelDragRef.current();
 
     // Attach TransformControls gizmo for move / rotate / scale
     if (ws.tab === "prepare" && ws.selectedObjectId && (ws.tool === "move" || ws.tool === "rotate" || ws.tool === "scale")) {
@@ -2012,6 +2224,28 @@ export function Viewport3D({ ws }: { ws: WorkspaceAPI }) {
             </div>
           )}
         </div>
+        <label className="camera-nav" title={`Mouse controls: ${navigation.hint}`}>
+          <Mouse size={12} aria-hidden="true" />
+          <select
+            aria-label="Mouse controls"
+            value={navigation.id}
+            onChange={(e) => {
+              const next = NAVIGATION_PRESETS.find((p) => p.id === e.target.value)!;
+              setNavigation(next);
+              saveNavigationPreset(next);
+              ws.notify(`${next.label} controls: ${next.hint}`, "info");
+              // Back to the view, so the letter shortcuts work again.
+              e.target.blur();
+            }}
+          >
+            {NAVIGATION_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+          <ChevronDown size={11} aria-hidden="true" />
+        </label>
         <div ref={smPopRef} style={{ position: "relative", display: "inline-flex" }}>
           <button
             className={`camera-btn spacemouse-btn ${smStatus.connected ? "active" : ""}`}

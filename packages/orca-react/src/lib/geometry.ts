@@ -578,61 +578,6 @@ export function splitDisconnectedShells(
   return results;
 }
 
-/** Shelf bin-packing auto-arrange onto the printer bed with spacing. */
-export function arrangeObjectsOnBed(
-  objects: SceneObject[],
-  buildVolume: [number, number, number],
-  gapMm = 6
-): SceneObject[] {
-  const [bedW, bedD] = buildVolume;
-  const items = objects.map((obj) => {
-    const b = getObjectWorldBounds(obj);
-    return { obj, w: b.size[0], d: b.size[1] };
-  });
-  // Sort tallest depth first for compact shelf packing
-  items.sort((a, b) => b.d - a.d || b.w - a.w);
-
-  let curX = 0;
-  let curY = 0;
-  let rowH = 0;
-  const placed: Array<{ obj: SceneObject; x: number; y: number; w: number; d: number }> = [];
-  const maxRowW = Math.max(20, bedW - 16);
-
-  for (const item of items) {
-    if (curX > 0 && curX + item.w > maxRowW) {
-      curX = 0;
-      curY += rowH + gapMm;
-      rowH = 0;
-    }
-    placed.push({ obj: item.obj, x: curX + item.w / 2, y: curY + item.d / 2, w: item.w, d: item.d });
-    curX += item.w + gapMm;
-    rowH = Math.max(rowH, item.d);
-  }
-
-  // Center packed cluster on the build plate
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const p of placed) {
-    minX = Math.min(minX, p.x - p.w / 2);
-    maxX = Math.max(maxX, p.x + p.w / 2);
-    minY = Math.min(minY, p.y - p.d / 2);
-    maxY = Math.max(maxY, p.y + p.d / 2);
-  }
-  const offsetX = bedW / 2 - (minX + maxX) / 2;
-  const offsetY = bedD / 2 - (minY + maxY) / 2;
-
-  const byId = new Map<string, [number, number]>();
-  for (const p of placed) {
-    byId.set(p.obj.id, [Number((p.x + offsetX).toFixed(2)), Number((p.y + offsetY).toFixed(2))]);
-  }
-
-  return objects.map((obj) => {
-    const xy = byId.get(obj.id);
-    if (!xy) return obj;
-    const moved: SceneObject = { ...obj, position: [xy[0], xy[1], obj.position[2]] };
-    return { ...moved, position: groundObjectPosition(moved) };
-  });
-}
-
 /** Rotate an object so a clicked world-space face normal points straight down (-Z) onto the bed. */
 export function computeLayOnFaceRotation(
   obj: SceneObject,

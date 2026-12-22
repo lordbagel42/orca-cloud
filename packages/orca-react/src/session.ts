@@ -17,7 +17,6 @@ import type {
 } from "./types";
 import { createOrcaApi, type OrcaApi, type OrcaApiOptions } from "./lib/api";
 import {
-  arrangeObjectsOnBed,
   createPrimitiveGeometry,
   createTextGeometry,
   cutGeometryAtZ,
@@ -33,6 +32,7 @@ import {
   transformPositions,
   uid,
 } from "./lib/geometry";
+import { arrangeObjectsOnBed } from "./lib/arrange";
 import { createSubPart, exportPlateTo3MF, parse3MF } from "./lib/threemf";
 import { parseGcode } from "./lib/gcode";
 import {
@@ -669,7 +669,9 @@ export class OrcaSession {
 
   /** Replaces the process settings forced onto every slice. */
   setLockedProcessSettings = (locked: OrcaSettingsMap) => {
+    const changed = JSON.stringify(locked) !== JSON.stringify(this.lockedProcessSettings);
     this.lockedProcessSettings = locked;
+    if (changed) this.setState({ sliceStale: true });
   };
 
   // ---- Filaments
@@ -1059,11 +1061,15 @@ export class OrcaSession {
   };
 
   arrangeActivePlate = () => {
-    const count = this.activePlate().objects.length;
-    if (!count) return;
-    const buildVolume = this.state.buildVolume;
-    this.updateActivePlateObjects((objs) => arrangeObjectsOnBed(objs, buildVolume, 6));
-    this.notify(`Auto-arranged ${count} objects`, "success");
+    const { buildVolume, bedExcludeArea } = this.state;
+    const { objects } = this.activePlate();
+    if (!objects.length) return;
+    const { objects: arranged, changed, turned, unplaced } = arrangeObjectsOnBed(objects, buildVolume, { excludeArea: bedExcludeArea });
+    const models = (n: number) => `${n} model${n === 1 ? "" : "s"}`;
+    if (changed) this.updateActivePlateObjects(() => arranged);
+    if (unplaced) this.notify(`${models(unplaced)} ${unplaced === 1 ? "does" : "do"} not fit on the plate`, "error");
+    else if (!changed) this.notify(objects.length === 1 ? "The model is already in place" : "The models are already arranged", "info");
+    else this.notify(`Arranged ${models(objects.length)}${turned ? `, turned ${turned} to fit closer` : ""}`, "success");
   };
 
   centerSelected = () => {
@@ -1225,7 +1231,8 @@ export class OrcaSession {
       this.notify("Add at least one visible model to the build plate before slicing", "error");
       return;
     }
-    this.setState({ slicing: true, sliceStatusText: "Configuring OrcaSlicer 2.5.0..." });
+    // Cleared now and not when the G-code arrives, so an edit made while slicing still marks the result stale.
+    this.setState({ slicing: true, sliceStale: false, sliceStatusText: "Configuring OrcaSlicer 2.5.0..." });
     try {
       // Build full configuration payload
       const hasMultiFilament = filaments.length > 1;
@@ -1335,12 +1342,13 @@ export class OrcaSession {
       const gcodeText = await api().downloadGcode(job.id, 1);
       const parsed = parseGcode(gcodeText);
       this.onSliced?.(parsed, job);
-      this.setState({ parsedGcode: parsed, sliceStale: false });
+      this.setState({ parsedGcode: parsed });
 
       const timeStr = job.summary?.estimated_print_time || parsed.stats.estimatedTimeLabel;
       const gramsStr = job.summary?.filament_used_grams || parsed.stats.filamentGrams.toFixed(2);
       this.notify(`Sliced ${parsed.layers.length} layers · ${timeStr} · ${gramsStr} g`, "success");
     } catch (err) {
+      this.setState({ sliceStale: true });
       this.notify(`Slice failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     } finally {
       this.setState({ slicing: false, sliceStatusText: "" });

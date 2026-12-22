@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { unzipSync, zipSync } from "fflate";
 import {
-  arrangeObjectsOnBed,
   createPrimitiveGeometry,
   cutGeometryAtZ,
   exportBinarySTL,
@@ -70,27 +69,6 @@ describe("geometry engine", () => {
     const m = mirrorGeometry(g, "x");
     expect(m.triangleCount).toBe(g.triangleCount);
     expect(m.bounds.size[0]).toBeCloseTo(g.bounds.size[0], 2);
-  });
-
-  it("arranges multiple objects cleanly within build volume", () => {
-    const g = createPrimitiveGeometry("cube", 25);
-    const objs = [1, 2, 3, 4].map((i) => ({
-      id: `o${i}`,
-      name: `Cube ${i}`,
-      geometry: g,
-      position: [90, 90, 0] as [number, number, number],
-      rotation: [0, 0, 0] as [number, number, number],
-      scale: [1, 1, 1] as [number, number, number],
-      visible: true,
-      filamentIndex: 0,
-      overrides: {},
-      subParts: [],
-    }));
-    const placed = arrangeObjectsOnBed(objs, [180, 180, 180]);
-    expect(placed.length).toBe(4);
-    // Ensure distinct centers
-    const keys = new Set(placed.map((p) => `${Math.round(p.position[0])},${Math.round(p.position[1])}`));
-    expect(keys.size).toBe(4);
   });
 });
 

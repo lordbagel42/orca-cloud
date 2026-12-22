@@ -111,6 +111,19 @@ describe("OrcaSession", () => {
     ]);
     expect(calls.filter((c) => c === "POST /api/v2/meshes")).toHaveLength(1);
 
+    // Changing a locked setting makes the slice stale; setting the same value again does not.
+    s.setLockedProcessSettings({});
+    expect(s.getState().sliceStale).toBe(false);
+    s.setLockedProcessSettings({ enable_support: "1" });
+    expect(s.getState().sliceStale).toBe(true);
+
+    // So does an edit made while the plate is being sliced.
+    const again = s.sliceActivePlate();
+    s.updateObject(cube.id, { position: [100, 100, 0] });
+    await again;
+    expect(s.getState().slicing).toBe(false);
+    expect(s.getState().sliceStale).toBe(true);
+
     // Exports hand back the file instead of downloading it.
     const gcodeFile = s.exportSlicedGcodeFile();
     expect(gcodeFile?.fileName).toBe("Plate_1_Bambu_Lab_P1S_0.4_nozzle.gcode");
