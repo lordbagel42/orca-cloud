@@ -17,7 +17,6 @@ import type {
 } from "./types";
 import { createOrcaApi, type OrcaApi, type OrcaApiOptions } from "./lib/api";
 import {
-  arrangeObjectsOnBed,
   createPrimitiveGeometry,
   createTextGeometry,
   cutGeometryAtZ,
@@ -33,6 +32,7 @@ import {
   transformPositions,
   uid,
 } from "./lib/geometry";
+import { arrangeObjectsOnBed } from "./lib/arrange";
 import { createSubPart, exportPlateTo3MF, parse3MF } from "./lib/threemf";
 import { parseGcode } from "./lib/gcode";
 import {
@@ -1061,11 +1061,15 @@ export class OrcaSession {
   };
 
   arrangeActivePlate = () => {
-    const count = this.activePlate().objects.length;
-    if (!count) return;
-    const buildVolume = this.state.buildVolume;
-    this.updateActivePlateObjects((objs) => arrangeObjectsOnBed(objs, buildVolume, 6));
-    this.notify(`Auto-arranged ${count} objects`, "success");
+    const { buildVolume, bedExcludeArea } = this.state;
+    const { objects } = this.activePlate();
+    if (!objects.length) return;
+    const { objects: arranged, changed, turned, unplaced } = arrangeObjectsOnBed(objects, buildVolume, { excludeArea: bedExcludeArea });
+    const models = (n: number) => `${n} model${n === 1 ? "" : "s"}`;
+    if (changed) this.updateActivePlateObjects(() => arranged);
+    if (unplaced) this.notify(`${models(unplaced)} ${unplaced === 1 ? "does" : "do"} not fit on the plate`, "error");
+    else if (!changed) this.notify(objects.length === 1 ? "The model is already in place" : "The models are already arranged", "info");
+    else this.notify(`Arranged ${models(objects.length)}${turned ? `, turned ${turned} to fit closer` : ""}`, "success");
   };
 
   centerSelected = () => {
