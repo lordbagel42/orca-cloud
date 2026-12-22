@@ -66,7 +66,8 @@ class Server {
     const port = await freePort();
     this.base = `http://127.0.0.1:${port}`;
     this.proc = Bun.spawn(["bun", SERVER], {
-      env: { ...process.env, DATA_DIR: join(this.tmp, "data"), HTTP_BIND: `127.0.0.1:${port}`, ...env },
+      // "self" stands for this server's own URL.
+      env: { ...process.env, DATA_DIR: join(this.tmp, "data"), HTTP_BIND: `127.0.0.1:${port}`, ...env, ...(env.DISPATCH_URL === "self" ? { DISPATCH_URL: this.base } : {}) },
       stdout: "ignore",
       stderr: "inherit",
     });
@@ -639,6 +640,47 @@ describe("server with two slice workers", () => {
     const running = jobs.map((a) => jobs.filter((b) => b.started_at <= a.started_at && b.finished_at > a.started_at).length);
     expect(Math.max(...running)).toBe(2);
   }, 120_000);
+});
+
+describe("server that dispatches slices to itself", () => {
+  const server = new Server();
+  const KEY = "d".repeat(40);
+  const auth = { Authorization: `Bearer ${KEY}` };
+  beforeAll(() => server.start({ AUTH_MODE: "", ORCA_API_KEY: KEY, DISPATCH_URL: "self" }), 30_000);
+  afterAll(() => server.stop());
+  let url = "";
+  beforeAll(async () => {
+    const cfg = await http(`${server.base}/v2/configurations`, "POST", JSON.stringify(A1M_CONFIG), "application/json", auth);
+    url = `${server.base}/v2/jobs?configuration=${cfg.data.id}`;
+  });
+  const active = async () =>
+    (await http(`${server.base}/v1/jobs`, "GET", undefined, undefined, auth)).data.jobs.filter((j: { finished_at: number | null }) => !j.finished_at);
+
+  test("answers 202 with the job, and errors, as without dispatch", async () => {
+    const sent = await Promise.all([1, 2, 3].map(() => http(url, "POST", makeCubeStl(90, 90), "model/stl", auth)));
+    for (const res of sent) {
+      expect(res.status).toBe(202);
+      expect((await waitForJob(server.base, res.data.id, auth)).status).toBe("succeeded");
+    }
+    expect((await http(url, "POST", makeCubeStl(90, 90), "model/stl")).status).toBe(401);
+    expect((await http(url, "POST", "not a model", "model/stl", auth)).status).toBe(422);
+    expect((await http(url, "POST", "x", "text/plain", auth)).status).toBe(415);
+  }, 120_000);
+
+  test("holds its own request open until the job ends, and turns others away meanwhile", async () => {
+    const send = (mode: string) =>
+      fetch(url, { method: "POST", headers: { ...auth, "Content-Type": "model/stl", "X-Orca-Run": mode }, body: makeCubeStl(90, 90) });
+    const held = await send("try");
+    expect(held.status).toBe(202);
+    const busy = await send("try");
+    expect([busy.status, busy.headers.get("x-orca-busy")]).toEqual([503, "1"]);
+    expect(await active()).toHaveLength(1);
+    const { id } = JSON.parse(await held.text());
+    expect(await active()).toHaveLength(0);
+    expect((await waitForJob(server.base, id, auth)).status).toBe("succeeded");
+    // The slot is free again.
+    expect((await send("try")).status).toBe(202);
+  }, 60_000);
 });
 
 describe("locked-down server's API reference", () => {

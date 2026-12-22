@@ -15,6 +15,7 @@ import {
   CORS_ORIGIN,
   DATA,
   DIRECT_API,
+  DISPATCH_URL,
   KEY_DIGESTS,
   LIMITS,
   MAX_CONFIG_HANDLES,
@@ -36,6 +37,7 @@ import {
   monotonic,
   now,
 } from "./config.ts";
+import { RUN_HEADER, dispatch, run } from "./dispatch.ts";
 import { assemble3mfFromStagedMeshes, validate3mf, validateStl, writeTransformedStl } from "./mesh.ts";
 import {
   OverflowError,
@@ -67,6 +69,7 @@ import {
   configOwner,
   deleteConfig,
   deleteJob,
+  dropLocalOutputs,
   expire,
   findConfig,
   findJob,
@@ -910,8 +913,12 @@ async function jobPost(rq: Rq, version: 1 | 2): Promise<Response> {
         return reply(429, { error: "Retained job capacity reached; delete terminal jobs or retry later" });
       }
     }
-    const fsStat = statfsSync(DATA);
-    if (fsStat.bavail * fsStat.bsize < 256 * 1024 * 1024) return reply(503, { error: "Insufficient job storage" });
+    const lowOnDisk = () => {
+      const fsStat = statfsSync(DATA);
+      return fsStat.bavail * fsStat.bsize < 256 * 1024 * 1024;
+    };
+    if (lowOnDisk()) dropLocalOutputs();
+    if (lowOnDisk()) return reply(503, { error: "Insufficient job storage" });
 
     const key = randomUUID().replaceAll("-", "");
     const t = now();
@@ -1049,5 +1056,9 @@ export async function handle(req: Request, openWebApi: boolean): Promise<Respons
   const q = target.indexOf("?");
   const path = q === -1 ? target : target.slice(0, q);
   const query = q === -1 ? "" : target.slice(q + 1);
-  return app.fetch(req, { path, query, web });
+  const local = (r: Request) => Promise.resolve(app.fetch(r, { path, query, web }));
+  if (DISPATCH_URL && req.method === "POST" && path === "/v2/jobs") {
+    return req.headers.has(RUN_HEADER) ? run(req, local) : dispatch(req, url.slice(pathStart), local);
+  }
+  return local(req);
 }

@@ -20,6 +20,9 @@ export const CORS_ORIGIN = env.CORS_ORIGIN ?? "*";
 export const OPEN_WEB_API = env.OPEN_WEB_API === "1";
 // REQUIRE_KEY_EVERYWHERE=1: every route but GET /healthz needs a key, and the /api alias is off.
 export const REQUIRE_KEY_EVERYWHERE = env.REQUIRE_KEY_EVERYWHERE === "1";
+// This service's own public URL. When set, each slice runs inside a request the service sends to
+// itself, so a host that scales on open requests starts more instances (src/dispatch.ts).
+export const DISPATCH_URL = strip(env.DISPATCH_URL ?? "").replace(/\/+$/, "");
 // DIRECT_API=0 turns off what only direct callers use: the fixed-preset POST /v1/jobs?preset=.
 export const DIRECT_API = env.DIRECT_API !== "0";
 // Markdown shown at the top of the API reference (GET /), such as how to get a key.
@@ -78,9 +81,9 @@ export const MAX_OUTPUT = 64 * 1024 * 1024;
 // Jobs sliced at the same time on this instance; one per vCPU is the most that gains anything.
 export const SLICE_WORKERS = countFrom("SLICE_WORKERS", 1, 8);
 // Per key (env keys, keyless callers and the /api alias share one identity): MAX_PENDING running,
-// queued or uploading jobs on this instance, sixteen retained jobs and 64 configuration handles.
+// queued or uploading jobs on this instance, MAX_RETAINED kept jobs and 64 configuration handles.
 export const MAX_PENDING = countFrom("MAX_PENDING", 5, 16);
-export const MAX_RETAINED = 16;
+export const MAX_RETAINED = countFrom("MAX_RETAINED", 16, 64);
 export const MAX_CONFIG_HANDLES = 64;
 // Safety caps across all keys: pending jobs on this instance, retained jobs and handles overall.
 export const MAX_PENDING_TOTAL = 16;
