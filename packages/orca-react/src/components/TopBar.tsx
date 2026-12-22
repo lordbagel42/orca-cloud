@@ -359,7 +359,7 @@ export function TopBar({ ws }: { ws: WorkspaceAPI }) {
           </div>
         )}
 
-        {onOpenPrintPlate && ws.parsedGcode && ws.tab === "preview" && !ws.sliceStale ? (
+        {onOpenPrintPlate && ws.parsedGcode && ws.tab === "preview" && !ws.sliceStale && !ws.slicing ? (
           <button
             className="btn btn-primary topbar-slice-btn"
             onClick={onOpenPrintPlate}
