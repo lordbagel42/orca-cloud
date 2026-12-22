@@ -155,7 +155,7 @@ curl --fail-with-body \
 
 A successful upload returns HTTP 202 with `id`, `status`, `status_url`, and `output_url`. Poll `GET /v1/jobs/{id}` until the status is `succeeded` or `failed`. Then download `GET /v1/jobs/{id}/gcode` with the same bearer header. Download before success returns HTTP 409. Keep the returned job ID if a later request fails; repeat reads, not the original upload.
 
-Limits: 20 MiB per STL upload (larger than 4 MiB through `/v2/uploads`), 64 MiB per output, one running job, four waiting jobs, five minutes per slicing process, and 24-hour result retention. At most sixteen jobs are retained; these limits apply per key (env keys share one), and queue or retained-job saturation returns HTTP 429 rather than unbounded background work. Download results before expiry, then use authenticated `DELETE /v1/jobs/{id}` to remove terminal jobs and free capacity. The queue and running limit apply per Vercel instance; job records and outputs are shared through the Blob store.
+Limits: 20 MiB per STL upload (larger than 4 MiB through `/v2/uploads`), 64 MiB per output, one running job, four waiting jobs, five minutes per slicing process, and 24-hour result retention. At most sixteen jobs are retained; these limits apply per key (env keys share one), and queue or retained-job saturation returns HTTP 429 rather than unbounded background work. Download results before expiry, then use authenticated `DELETE /v1/jobs/{id}` to remove terminal jobs and free capacity. The queue and running limit apply per Vercel instance, and `SLICE_WORKERS` and `MAX_PENDING` change them (`DISPATCH_URL` lets Vercel start more instances); job records and outputs are shared through the Blob store.
 
 ## Executor and other agents
 

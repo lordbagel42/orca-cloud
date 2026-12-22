@@ -202,6 +202,17 @@ export function cleanWorkspace(job: Job) {
   }
 }
 
+/**
+ * Delete this instance's copies of finished outputs, which the Blob store also has. A job deleted
+ * through another instance leaves its copy here until then.
+ */
+export function dropLocalOutputs() {
+  if (!SHARED) return;
+  for (const job of JOBS.values()) {
+    if (job.status === "succeeded" || job.status === "failed") rmSync(join(DATA, job.id), { recursive: true, force: true });
+  }
+}
+
 export async function deleteJob(key: string) {
   const job = JOBS.get(key);
   if (job) {
