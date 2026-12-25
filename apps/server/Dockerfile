@@ -13,7 +13,7 @@ RUN curl -fL --retry 3 "https://github.com/OrcaSlicer/OrcaSlicer/releases/downlo
     && chmod +x /tmp/orca.AppImage && cd /opt && /tmp/orca.AppImage --appimage-extract >/dev/null \
     && mv squashfs-root orca && chmod -R a+rX /opt/orca && rm /tmp/orca.AppImage
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
-RUN useradd --uid 10001 --create-home slicer && mkdir /data && chown slicer:slicer /data
+RUN useradd --uid 10001 --create-home slicer && install -d -o slicer -g slicer /data /alloc
 WORKDIR /app
 COPY package.json /app/
 RUN bun install --production --ignore-scripts

@@ -1,0 +1,26 @@
+:8080 {
+	@api path /healthz /openapi.json /api /api/* /v1 /v1/* /v2 /v2/*
+	handle @api {
+		reverse_proxy unix//alloc/orca.sock
+	}
+
+	@bambu path_regexp ^/bambu-api/v1/(healthz|me|(keys|auth|printers|devices|cloud)(/.+)?)$
+	handle @bambu {
+		uri strip_prefix /bambu-api
+		header >Cache-Control no-store
+		reverse_proxy https://bambuapi.raygen.dev {
+			header_up Host bambuapi.raygen.dev
+			header_up -Cookie
+		}
+	}
+
+	handle /bambu-api/* {
+		respond 404
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
