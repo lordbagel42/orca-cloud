@@ -11,6 +11,9 @@
 		reverse_proxy https://bambuapi.raygen.dev {
 			header_up Host bambuapi.raygen.dev
 			header_up -Cookie
+			# Bambu's Cloudflare edge rejects incoming Cloudflare metadata from Orca's edge.
+			header_up -CF-*
+			header_up -CDN-Loop
 		}
 	}
 
